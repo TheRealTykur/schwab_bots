@@ -1,0 +1,11 @@
+# Runtime dependencies for the container image (and for the host login tools
+# in deploy/tools). Pinned exactly on purpose:
+#   * schwab-py 2.0 will change its interface (see the schwab-py docs), so an
+#     unpinned install could break the bots on a rebuild.
+#   * the host tools WRITE the token and the container REFRESHES it, so both
+#     must run the same version. If your host already runs a different one,
+#     check with `pip show schwab-py` and make this line match.
+schwab-py==1.6.0
+
+# Time-zone data for zoneinfo (LOCAL_TIMEZONE) on minimal images.
+tzdata

@@ -2,12 +2,13 @@
 Shared Schwab account/client helpers.
 """
 
+import os
 import sys
 
 from config import master as master_config
 
 try:
-    from schwab.auth import easy_client
+    from schwab.auth import client_from_token_file, easy_client
 except ImportError:
     print("schwab-py is not installed. Run: pip install schwab-py")
     sys.exit(1)
@@ -15,12 +16,42 @@ except ImportError:
 from support import market_data
 
 
+def _login_disabled():
+    """True when SCHWAB_NO_LOGIN is set (the container image sets it)."""
+    return os.environ.get("SCHWAB_NO_LOGIN", "").strip().lower() in ("1", "true", "yes")
+
+
 def get_client():
-    """Create and return the shared Schwab API client."""
+    """
+    Create and return the shared Schwab API client.
+
+    Normally this uses easy_client, which starts an interactive login when
+    the token is missing OR older than ~6.5 days (its max_token_age), even
+    though Schwab accepts a token for 7 days. Nobody can answer a login prompt
+    in an unattended run, so when SCHWAB_NO_LOGIN is set the token is only ever
+    *loaded*: a missing token fails immediately, and an old token keeps being
+    used until Schwab itself rejects it. The token file is never modified
+    except by the normal access-token refresh. Create tokens on the host with
+    setup_schwab_auth_token.py instead.
+    """
     if not master_config.API_KEY or not master_config.APP_SECRET:
         raise RuntimeError(
             "SCHWAB_API_KEY / SCHWAB_APP_SECRET are not set as environment variables."
         )
+
+    if _login_disabled():
+        try:
+            return client_from_token_file(
+                token_path=master_config.TOKEN_PATH,
+                api_key=master_config.API_KEY,
+                app_secret=master_config.APP_SECRET,
+            )
+        except FileNotFoundError as exc:
+            raise RuntimeError(
+                f"No Schwab token found at {master_config.TOKEN_PATH}. Create one "
+                "on the host with setup_schwab_auth_token.py and make sure the "
+                "token folder is mounted into the container."
+            ) from exc
 
     return easy_client(
         api_key=master_config.API_KEY,

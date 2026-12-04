@@ -13,6 +13,8 @@ The repository currently contains:
 
 > **Warning:** These bots can place real trades. Keep `DRY_RUN = True` while you set up and test.
 
+> **Container deployment:** to run the bots in Podman/Docker as scheduled one-shot containers, see [`deploy/README.md`](deploy/README.md).
+
 ---
 
 ## 1. Get Schwab API Credentials

@@ -1,0 +1,17 @@
+# Keep secrets, tokens, logs and junk out of the build context entirely.
+# Docker does NOT read .gitignore, so everything sensitive is listed here too.
+.git
+.gitignore
+.dockerignore
+Dockerfile
+.pytest_cache
+**/__pycache__
+**/*.pyc
+
+# credentials / tokens / logs
+.schwab_env
+**/*.env
+**/schwab_token.json
+config/tokens/*.json
+**/*.log
+google_service_account.json
