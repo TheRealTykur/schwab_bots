@@ -2,3 +2,8 @@ schwab_token.json
 .schwab_env
 __pycache__
 google_service_account.json
+
+# container deployment: real secrets/tokens/logs must never be committed
+deploy/schwab.env
+deploy/data/
+*.log

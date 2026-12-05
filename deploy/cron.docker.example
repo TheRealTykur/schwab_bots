@@ -1,0 +1,13 @@
+# Docker + cron equivalent of the systemd timers. Install with `crontab -e`.
+#
+# --user "$(id -u):$(id -g)" makes the container run as you, so it can read and
+# refresh the token you created on the host. Run the two bots at different times:
+# they share one token file and must never run at the same moment.
+#
+# CRON_TZ is honoured by cronie and by recent Debian/Ubuntu cron; if your cron
+# ignores it, convert the hours to the machine's local time instead.
+CRON_TZ=America/New_York
+
+35 9 * * 1-5 docker run --rm --name schwab-dca --user "$(id -u):$(id -g)" --cap-drop=all --security-opt=no-new-privileges --read-only --tmpfs /tmp --env-file "$HOME/schwab-bots/schwab.env" -v "$HOME/schwab-bots/config/dca_config.py:/app/bots/dca/config.py:ro" -v "$HOME/schwab-bots/data/tokens:/data/tokens" -v "$HOME/schwab-bots/data/logs:/data/logs" schwab-bots:latest dca >> "$HOME/schwab-bots/data/logs/cron.log" 2>&1
+
+0 10 * * 1-5 docker run --rm --name schwab-balance --user "$(id -u):$(id -g)" --cap-drop=all --security-opt=no-new-privileges --read-only --tmpfs /tmp --env-file "$HOME/schwab-bots/schwab.env" -v "$HOME/schwab-bots/config/balance_config.py:/app/bots/balance/config.py:ro" -v "$HOME/schwab-bots/data/tokens:/data/tokens" -v "$HOME/schwab-bots/data/logs:/data/logs" schwab-bots:latest balance >> "$HOME/schwab-bots/data/logs/cron.log" 2>&1

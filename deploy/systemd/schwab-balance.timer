@@ -1,0 +1,15 @@
+# Install to ~/.config/systemd/user/ next to schwab-balance.service.
+[Unit]
+Description=Run the Schwab rebalance bot on weekday mornings
+
+[Timer]
+# Template schedule -- change it to whatever cadence you actually want, but keep
+# it well away from the DCA run: both bots share one token file, so two
+# containers should never be running at the same moment.
+OnCalendar=Mon..Fri 10:00 America/New_York
+AccuracySec=1s
+Persistent=false
+Unit=schwab-balance.service
+
+[Install]
+WantedBy=timers.target

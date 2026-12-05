@@ -53,3 +53,75 @@ def test_get_client_uses_master_config():
         callback_url=account.master_config.CALLBACK_URL,
         token_path=account.master_config.TOKEN_PATH,
     )
+
+
+def _client_config():
+    return patch.object(account.master_config, "API_KEY", "api-key"), \
+        patch.object(account.master_config, "APP_SECRET", "app-secret")
+
+
+def test_get_client_in_no_login_mode_only_loads_the_token(monkeypatch):
+    monkeypatch.setenv("SCHWAB_NO_LOGIN", "1")
+    key, secret = _client_config()
+
+    with key, secret, \
+            patch.object(account, "easy_client") as easy_client, \
+            patch.object(account, "client_from_token_file", return_value="client") as from_file:
+        assert account.get_client() == "client"
+
+    easy_client.assert_not_called()
+    from_file.assert_called_once_with(
+        token_path=account.master_config.TOKEN_PATH,
+        api_key="api-key",
+        app_secret="app-secret",
+    )
+
+
+@pytest.mark.parametrize("value", ["1", "true", "TRUE", "yes", " 1 "])
+def test_no_login_flag_accepts_common_truthy_values(monkeypatch, value):
+    monkeypatch.setenv("SCHWAB_NO_LOGIN", value)
+    key, secret = _client_config()
+
+    with key, secret, \
+            patch.object(account, "easy_client") as easy_client, \
+            patch.object(account, "client_from_token_file", return_value="client"):
+        account.get_client()
+
+    easy_client.assert_not_called()
+
+
+@pytest.mark.parametrize("value", ["", "0", "false", "no"])
+def test_get_client_keeps_default_login_behaviour_unless_flag_is_on(monkeypatch, value):
+    monkeypatch.setenv("SCHWAB_NO_LOGIN", value)
+    key, secret = _client_config()
+
+    with key, secret, \
+            patch.object(account, "easy_client", return_value="client") as easy_client, \
+            patch.object(account, "client_from_token_file") as from_file:
+        assert account.get_client() == "client"
+
+    easy_client.assert_called_once()
+    from_file.assert_not_called()
+
+
+def test_no_login_mode_missing_token_gives_an_actionable_error(monkeypatch):
+    monkeypatch.setenv("SCHWAB_NO_LOGIN", "1")
+    key, secret = _client_config()
+
+    with key, secret, \
+            patch.object(account, "client_from_token_file", side_effect=FileNotFoundError("nope")):
+        with pytest.raises(RuntimeError, match="setup_schwab_auth_token.py"):
+            account.get_client()
+
+
+def test_no_login_mode_still_requires_credentials(monkeypatch):
+    monkeypatch.setenv("SCHWAB_NO_LOGIN", "1")
+
+    with patch.object(account.master_config, "API_KEY", ""), \
+            patch.object(account.master_config, "APP_SECRET", ""), \
+            patch.object(account, "client_from_token_file") as from_file:
+        with pytest.raises(RuntimeError, match="SCHWAB_API_KEY"):
+            account.get_client()
+
+    from_file.assert_not_called()
+

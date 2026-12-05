@@ -1,0 +1,86 @@
+import importlib.util
+import logging
+import subprocess
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from container import entrypoint
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_commands_cover_both_bots_and_point_at_real_modules():
+    assert set(entrypoint.COMMANDS) == {"dca", "balance"}
+    for module in entrypoint.COMMANDS.values():
+        assert importlib.util.find_spec(module) is not None
+
+
+@pytest.mark.parametrize("argv", [[], ["nope"], ["dca", "extra"], ["DCA"], [""]])
+def test_bad_usage_exits_2_prints_usage_and_runs_nothing(argv, capsys):
+    with patch.object(entrypoint.runpy, "run_module") as run_module:
+        assert entrypoint.main(argv) == 2
+
+    run_module.assert_not_called()
+    err = capsys.readouterr().err
+    assert "usage:" in err
+    assert "dca" in err and "balance" in err
+
+
+@pytest.mark.parametrize(
+    "command, module",
+    [("dca", "bots.dca.bot"), ("balance", "bots.balance.bot")],
+)
+def test_command_runs_the_matching_bot_as_main(command, module):
+    with patch.object(entrypoint.runpy, "run_module") as run_module:
+        assert entrypoint.main([command]) == 0
+
+    run_module.assert_called_once_with(module, run_name="__main__")
+
+
+def test_bot_exception_returns_1_and_is_logged(caplog):
+    with patch.object(entrypoint.runpy, "run_module", side_effect=RuntimeError("boom")), \
+            caplog.at_level(logging.ERROR, logger="container.entrypoint"):
+        assert entrypoint.main(["dca"]) == 1
+
+    assert "boom" in caplog.text
+    assert entrypoint.EXPIRED_TOKEN_HINT not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "invalid_client: refresh token invalid",
+        "Refresh token authentication failed",
+        "refresh_token_authentication_error",
+    ],
+)
+def test_token_rejection_gets_a_plain_english_hint(message, caplog):
+    with patch.object(entrypoint.runpy, "run_module", side_effect=RuntimeError(message)), \
+            caplog.at_level(logging.ERROR, logger="container.entrypoint"):
+        assert entrypoint.main(["balance"]) == 1
+
+    assert entrypoint.EXPIRED_TOKEN_HINT in caplog.text
+
+
+def test_bots_own_sys_exit_code_passes_straight_through():
+    with patch.object(entrypoint.runpy, "run_module", side_effect=SystemExit(3)):
+        with pytest.raises(SystemExit) as info:
+            entrypoint.main(["dca"])
+
+    assert info.value.code == 3
+
+
+def test_running_the_module_with_no_command_exits_2():
+    # Exercises the real `python -m container.entrypoint` wiring and exit code.
+    result = subprocess.run(
+        [sys.executable, "-m", "container.entrypoint"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 2
+    assert "usage:" in result.stderr

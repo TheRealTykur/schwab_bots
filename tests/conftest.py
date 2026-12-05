@@ -17,6 +17,9 @@ except ImportError:
     schwab_equities = types.ModuleType("schwab.orders.equities")
 
     schwab_auth.easy_client = lambda **kwargs: None
+    schwab_auth.client_from_token_file = lambda **kwargs: None
+    schwab_auth.client_from_login_flow = lambda **kwargs: None
+    schwab_auth.client_from_manual_flow = lambda **kwargs: None
     schwab_equities.equity_buy_market = lambda symbol, quantity: None
 
     sys.modules["schwab"] = schwab
@@ -36,6 +39,12 @@ class FakeResponse:
 
     def json(self):
         return self._data
+
+
+@pytest.fixture(autouse=True)
+def _no_container_login_flag(monkeypatch):
+    # The container image sets SCHWAB_NO_LOGIN; unit tests must not inherit it.
+    monkeypatch.delenv("SCHWAB_NO_LOGIN", raising=False)
 
 
 @pytest.fixture
