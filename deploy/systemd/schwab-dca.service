@@ -7,6 +7,8 @@
 # can read and refresh the token file you created on the host.
 # The hardening flags (--cap-drop, no-new-privileges, --read-only) are safe to
 # remove one at a time if the first run complains.
+# The bot's settings come from YOUR bots/dca/config.py in the repo clone at
+# ~/schwab-bots/repo, mounted read-only, so editing it needs no image rebuild.
 [Unit]
 Description=Schwab DCA bot (one-shot container run)
 
@@ -18,7 +20,7 @@ ExecStart=/usr/bin/podman run --rm --name schwab-dca \
     --cap-drop=all --security-opt=no-new-privileges \
     --read-only --tmpfs /tmp \
     --env-file=%h/schwab-bots/schwab.env \
-    -v %h/schwab-bots/config/dca_config.py:/app/bots/dca/config.py:ro \
+    -v %h/schwab-bots/repo/bots/dca/config.py:/app/bots/dca/config.py:ro \
     -v %h/schwab-bots/data/tokens:/data/tokens \
     -v %h/schwab-bots/data/logs:/data/logs \
     localhost/schwab-bots:latest dca

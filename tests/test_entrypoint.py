@@ -1,5 +1,6 @@
 import importlib.util
 import logging
+from types import SimpleNamespace
 import subprocess
 import sys
 from pathlib import Path
@@ -84,3 +85,64 @@ def test_running_the_module_with_no_command_exits_2():
 
     assert result.returncode == 2
     assert "usage:" in result.stderr
+
+
+def test_missing_config_is_reported_with_what_to_do_and_nothing_runs(caplog):
+    with patch.object(entrypoint.importlib.util, "find_spec", return_value=None), \
+            patch.object(entrypoint.runpy, "run_module") as run_module, \
+            caplog.at_level(logging.ERROR, logger="container.entrypoint"):
+        assert entrypoint.main(["dca"]) == 1
+
+    run_module.assert_not_called()
+    assert "config.py.example" in caplog.text
+    assert "/app/bots/dca/config.py" in caplog.text
+
+
+def test_a_config_that_is_a_directory_counts_as_missing(caplog):
+    # A bind mount whose host file did not exist becomes an empty directory, which
+    # Python sees as a namespace package with no file behind it (origin is None).
+    namespace_package = type("Spec", (), {"origin": None})()
+
+    with patch.object(entrypoint.importlib.util, "find_spec", return_value=namespace_package), \
+            patch.object(entrypoint.runpy, "run_module") as run_module, \
+            caplog.at_level(logging.ERROR, logger="container.entrypoint"):
+        assert entrypoint.main(["balance"]) == 1
+
+    run_module.assert_not_called()
+    assert "balance" in caplog.text
+
+
+def test_an_unwritable_log_location_is_explained_instead_of_crashing_on_import(caplog):
+    # What an older config.py does inside the read-only image: LOG_PATH next to the code.
+    old_style = SimpleNamespace(LOG_PATH="/nonexistent-readonly-folder/dca_bot.log")
+
+    with patch.object(entrypoint.importlib, "import_module", return_value=old_style), \
+            patch.object(entrypoint.runpy, "run_module") as run_module, \
+            caplog.at_level(logging.ERROR, logger="container.entrypoint"):
+        assert entrypoint.main(["dca"]) == 1
+
+    run_module.assert_not_called()
+    assert "SCHWAB_LOG_DIR" in caplog.text
+    assert "/nonexistent-readonly-folder/dca_bot.log" in caplog.text
+
+
+def test_a_writable_log_location_lets_the_bot_run(tmp_path):
+    config = SimpleNamespace(LOG_PATH=str(tmp_path / "dca_bot.log"))
+
+    with patch.object(entrypoint.importlib, "import_module", return_value=config), \
+            patch.object(entrypoint.runpy, "run_module") as run_module:
+        assert entrypoint.main(["dca"]) == 0
+
+    run_module.assert_called_once()
+
+
+def test_a_config_without_log_path_is_not_blocked():
+    with patch.object(entrypoint.importlib, "import_module", return_value=SimpleNamespace()), \
+            patch.object(entrypoint.runpy, "run_module") as run_module:
+        assert entrypoint.main(["balance"]) == 0
+
+    run_module.assert_called_once()
+
+
+def test_the_expired_token_hint_gives_the_current_command():
+    assert "python3 -m config.setup_schwab_auth_token" in entrypoint.EXPIRED_TOKEN_HINT

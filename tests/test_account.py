@@ -110,7 +110,7 @@ def test_no_login_mode_missing_token_gives_an_actionable_error(monkeypatch):
 
     with key, secret, \
             patch.object(account, "client_from_token_file", side_effect=FileNotFoundError("nope")):
-        with pytest.raises(RuntimeError, match="setup_schwab_auth_token.py"):
+        with pytest.raises(RuntimeError, match="config.setup_schwab_auth_token"):
             account.get_client()
 
 

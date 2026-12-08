@@ -49,8 +49,8 @@ def get_client():
         except FileNotFoundError as exc:
             raise RuntimeError(
                 f"No Schwab token found at {master_config.TOKEN_PATH}. Create one "
-                "on the host with setup_schwab_auth_token.py and make sure the "
-                "token folder is mounted into the container."
+                "on the host with: python3 -m config.setup_schwab_auth_token "
+                "(and make sure the token folder is mounted into the container)."
             ) from exc
 
     return easy_client(

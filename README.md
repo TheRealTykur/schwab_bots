@@ -130,11 +130,25 @@ The bots use this token for subsequent Schwab API requests.
 
 The token file should **not** be committed to Git.
 
-Authentication needs to be repeated once a week; delete the schwab_token on Sundays and run the setup script again.
+Authentication needs to be repeated once a week (Sunday evening works well): run the setup script again. It keeps your current token until the new login has worked, so a failed login never leaves you without one. Add `--manual` if you are on a machine with no browser (for example over SSH): it prints a URL to open on any device, then you paste the final address back.
 
 ---
 
 ## 5. Configure the Bots
+
+Each bot ships a template, `config.py.example`. Copy it to `config.py` and edit
+the copy:
+
+```bash
+cp bots/dca/config.py.example bots/dca/config.py
+cp bots/balance/config.py.example bots/balance/config.py
+```
+
+`bots/*/config.py` is gitignored, so your real `ACCOUNT_HASH` and settings are
+never committed. (If your repo already tracks the old `config.py` files, untrack
+them once and keep your local copies:
+`git rm --cached bots/dca/config.py bots/balance/config.py`.) The unit tests
+create any missing `config.py` from its template, so they run on a fresh clone.
 
 ### DCA Bot
 

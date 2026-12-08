@@ -11,7 +11,7 @@ ExecStart=/usr/bin/podman run --rm --name schwab-balance \
     --cap-drop=all --security-opt=no-new-privileges \
     --read-only --tmpfs /tmp \
     --env-file=%h/schwab-bots/schwab.env \
-    -v %h/schwab-bots/config/balance_config.py:/app/bots/balance/config.py:ro \
+    -v %h/schwab-bots/repo/bots/balance/config.py:/app/bots/balance/config.py:ro \
     -v %h/schwab-bots/data/tokens:/data/tokens \
     -v %h/schwab-bots/data/logs:/data/logs \
     localhost/schwab-bots:latest balance

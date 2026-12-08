@@ -7,3 +7,6 @@ google_service_account.json
 deploy/schwab.env
 deploy/data/
 *.log
+
+# real per-machine bot settings; the tracked templates are bots/*/config.py.example
+bots/*/config.py

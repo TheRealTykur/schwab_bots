@@ -15,3 +15,6 @@ Dockerfile
 config/tokens/*.json
 **/*.log
 google_service_account.json
+
+# real bot settings are mounted into the container at run time, never baked in
+bots/*/config.py

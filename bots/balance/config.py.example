@@ -1,6 +1,13 @@
 """
 Configuration for the Schwab rebalance bot.
-Edit the values below. Nothing here talks to the network.
+
+This is the TEMPLATE (config.py.example). Copy it to config.py in this folder
+and edit the copy:
+
+    cp config.py.example config.py
+
+config.py is gitignored, so your real settings (ACCOUNT_HASH, DRY_RUN, ...) can
+never be committed by accident. Nothing here talks to the network.
 """
 
 import os
@@ -24,5 +31,8 @@ ACCOUNT_HASH = "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX"
 DRY_RUN = True                 # True = log what would happen, place NO real orders
 
 # --- Bookkeeping --------------------------------------------------------------
-LOG_PATH = os.path.join(os.path.dirname(__file__), "rebalance_bot.log")
-
+# SCHWAB_LOG_DIR moves the log into another folder (the container image sets it
+# to /data/logs, which is the folder you mount). Unset, the log sits next to this file.
+LOG_PATH = os.path.join(
+    os.environ.get("SCHWAB_LOG_DIR") or os.path.dirname(__file__), "rebalance_bot.log"
+)

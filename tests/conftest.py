@@ -1,7 +1,20 @@
+import shutil
 import sys
 import types
+from pathlib import Path
 
 import pytest
+
+# The real bots/<bot>/config.py files hold per-machine settings and are
+# gitignored, so a fresh clone only has config.py.example. Create any missing
+# config.py from its template so the suite runs anywhere. An existing config.py
+# is never touched.
+_ROOT = Path(__file__).resolve().parent.parent
+for _bot in ("dca", "balance"):
+    _real = _ROOT / "bots" / _bot / "config.py"
+    _example = _real.with_name("config.py.example")
+    if not _real.exists() and _example.exists():
+        shutil.copyfile(_example, _real)
 
 
 # Unit tests never contact Schwab. If schwab-py is not installed in the

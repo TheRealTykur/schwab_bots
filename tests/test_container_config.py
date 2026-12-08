@@ -7,6 +7,7 @@ edit to a bot or a deploy file cannot silently break a mounted-config run.
 
 import ast
 import configparser
+import fnmatch
 import os
 import re
 import subprocess
@@ -47,7 +48,7 @@ def test_empty_token_path_override_falls_back_to_the_default():
     )
 
 
-# ---------------------------------------------------------- host config files
+# ------------------------------------------------- config.py.example templates
 
 def _assigned_names(path):
     tree = ast.parse(path.read_text())
@@ -72,44 +73,80 @@ def _settings_read_by(bot):
     }
 
 
-@pytest.mark.parametrize("bot", BOTS)
-def test_template_defines_everything_the_repo_config_defines(bot):
-    repo = _assigned_names(ROOT / "bots" / bot / "config.py")
-    template = _assigned_names(DEPLOY / "config" / f"{bot}_config.py")
+def _example(bot):
+    return ROOT / "bots" / bot / "config.py.example"
 
-    assert repo <= template, f"template is missing: {sorted(repo - template)}"
+
+def _load_example(bot):
+    """Execute the template the way Python would import config.py from its folder."""
+    namespace = {"__file__": str(ROOT / "bots" / bot / "config.py")}
+    exec(compile(_example(bot).read_text(), f"{bot}_config.py.example", "exec"), namespace)
+    return namespace
+
+
+@pytest.mark.parametrize("bot", BOTS)
+def test_every_bot_ships_a_config_template(bot):
+    assert _example(bot).is_file()
 
 
 @pytest.mark.parametrize("bot", BOTS)
 def test_template_defines_everything_the_bot_actually_reads(bot):
     used = _settings_read_by(bot)
-    template = _assigned_names(DEPLOY / "config" / f"{bot}_config.py")
+    template = _assigned_names(_example(bot))
 
     assert used, "expected to find config.X reads in the bot"
     assert used <= template, f"bot reads settings the template lacks: {sorted(used - template)}"
 
 
 @pytest.mark.parametrize("bot", BOTS)
-def test_templates_ship_in_dry_run_and_log_to_the_mounted_folder(bot):
-    namespace = {}
-    source = (DEPLOY / "config" / f"{bot}_config.py").read_text()
-    exec(compile(source, f"{bot}_config.py", "exec"), namespace)
+def test_template_holds_only_placeholders_and_is_in_dry_run(bot):
+    namespace = _load_example(bot)
 
     assert namespace["DRY_RUN"] is True
-    assert namespace["LOG_PATH"].startswith("/data/logs/")
+    assert set(namespace["ACCOUNT_HASH"]) == {"X"}, "a real account hash must never live in the template"
+    if bot == "dca":
+        assert namespace["SYMBOL"] == "????"
 
 
-def test_env_example_is_env_file_format():
-    lines = [
-        line for line in (DEPLOY / "schwab.env.example").read_text().splitlines()
-        if line.strip() and not line.startswith("#")
-    ]
-    keys = {line.split("=", 1)[0] for line in lines}
+@pytest.mark.parametrize("bot, logname", [("dca", "dca_bot.log"), ("balance", "rebalance_bot.log")])
+def test_log_goes_next_to_the_config_by_default_and_honours_schwab_log_dir(bot, logname, monkeypatch):
+    monkeypatch.delenv("SCHWAB_LOG_DIR", raising=False)
+    default = _load_example(bot)["LOG_PATH"]
+    assert default == str(ROOT / "bots" / bot / logname)
 
-    assert keys == {"SCHWAB_API_KEY", "SCHWAB_APP_SECRET", "SCHWAB_CALLBACK_URL"}
-    for line in lines:
-        assert not line.startswith("export "), "--env-file does not understand `export`"
-        assert '"' not in line and "'" not in line, "--env-file keeps quotes literally"
+    monkeypatch.setenv("SCHWAB_LOG_DIR", "/data/logs")
+    assert _load_example(bot)["LOG_PATH"] == f"/data/logs/{logname}"
+
+    monkeypatch.setenv("SCHWAB_LOG_DIR", "")
+    assert _load_example(bot)["LOG_PATH"] == default
+
+
+# ------------------------------------------------------------ ignore files
+
+def _ignored_by(ignore_file, path):
+    """Approximate gitignore/dockerignore matching, enough for these simple patterns."""
+    for raw in (ROOT / ignore_file).read_text().splitlines():
+        pattern = raw.strip()
+        if not pattern or pattern.startswith("#"):
+            continue
+        candidate = path if "/" in pattern else path.rsplit("/", 1)[-1]
+        if fnmatch.fnmatchcase(candidate, pattern):
+            return True
+    return False
+
+
+@pytest.mark.parametrize("bot", BOTS)
+def test_real_configs_are_ignored_by_git_and_docker_but_templates_are_not(bot):
+    real, template = f"bots/{bot}/config.py", f"bots/{bot}/config.py.example"
+
+    for ignore_file in (".gitignore", ".dockerignore"):
+        assert _ignored_by(ignore_file, real), f"{real} is not ignored by {ignore_file}"
+        assert not _ignored_by(ignore_file, template), f"{template} must stay tracked"
+
+
+def test_credentials_and_tokens_stay_ignored():
+    for path in (".schwab_env", "config/tokens/schwab_token.json", "deploy/schwab.env"):
+        assert _ignored_by(".gitignore", path), path
 
 
 # ------------------------------------------------------------------ Dockerfile
@@ -142,6 +179,7 @@ def test_image_is_one_shot_unprivileged_and_never_logs_in():
 
     assert "SCHWAB_NO_LOGIN=1" in runtime
     assert "SCHWAB_TOKEN_PATH=/data/tokens/schwab_token.json" in runtime
+    assert "SCHWAB_LOG_DIR=/data/logs" in runtime
     assert re.search(r"^USER bot$", runtime, re.M)
     assert 'ENTRYPOINT ["python", "-m", "container.entrypoint"]' in runtime
     assert "CMD" not in runtime
@@ -199,7 +237,7 @@ def test_service_mounts_that_bots_config_read_only_and_the_data_folders(bot):
     command = _exec_start(_unit(f"schwab-{bot}.service"))
 
     assert (
-        f"-v %h/schwab-bots/config/{bot}_config.py:/app/bots/{bot}/config.py:ro" in command
+        f"-v %h/schwab-bots/repo/bots/{bot}/config.py:/app/bots/{bot}/config.py:ro" in command
     )
     assert "-v %h/schwab-bots/data/tokens:/data/tokens" in command
     assert "-v %h/schwab-bots/data/logs:/data/logs" in command
