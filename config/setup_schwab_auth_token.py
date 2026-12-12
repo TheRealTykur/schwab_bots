@@ -24,6 +24,7 @@ one.
 import argparse
 import os
 import sys
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -36,6 +37,8 @@ except ImportError:
     sys.exit(1)
 
 TOKEN_LIFETIME = timedelta(days=7)
+VERIFY_RETRIES = 3
+VERIFY_RETRY_DELAY_SECONDS = 5
 
 
 def create_token(manual, token_path, api_key, app_secret, callback_url):
@@ -57,13 +60,44 @@ def create_token(manual, token_path, api_key, app_secret, callback_url):
             token_path=str(pending),
         )
 
-        # Prove the new token works before it replaces the old one.
-        resp = client.get_account_numbers()
-        resp.raise_for_status()
-        account_count = len(resp.json())
+        # Prove the new token works before it replaces the old one. A login
+        # that succeeded but hits a transient server error here (a 5xx, or a
+        # dropped connection) is NOT a bad token -- retry a few times, and if
+        # Schwab is still down, install the token anyway rather than throwing
+        # away a login that actually worked. A 401/403 (the token itself is
+        # rejected) is never retried: that install is correctly blocked.
+        account_count = None
+        last_error = None
+        for attempt in range(1, VERIFY_RETRIES + 1):
+            try:
+                resp = client.get_account_numbers()
+                resp.raise_for_status()
+                account_count = len(resp.json())
+                break
+            except Exception as exc:
+                status = getattr(getattr(exc, "response", None), "status_code", None)
+                if status in (401, 403):
+                    raise
+                last_error = exc
+                if attempt < VERIFY_RETRIES:
+                    print(
+                        f"Verification attempt {attempt}/{VERIFY_RETRIES} failed "
+                        f"({exc}); retrying in {VERIFY_RETRY_DELAY_SECONDS}s..."
+                    )
+                    time.sleep(VERIFY_RETRY_DELAY_SECONDS)
 
         os.chmod(pending, 0o600)
         os.replace(pending, token_path)
+
+        if account_count is None:
+            print(
+                f"\nWarning: logged in, but could not verify the token against "
+                f"Schwab after {VERIFY_RETRIES} attempts ({last_error}). The new "
+                f"token was installed anyway -- Schwab's API was most likely just "
+                f"unavailable for a moment. Run config.list_accounts to confirm "
+                f"it works once things are back up."
+            )
+            account_count = "?"
     finally:
         pending.unlink(missing_ok=True)
 
@@ -100,7 +134,8 @@ def main(argv=None):
     )
 
     expires = datetime.now() + TOKEN_LIFETIME
-    print(f"\nSuccess. The new token works ({account_count} linked account(s) found).")
+    if account_count != "?":
+        print(f"\nSuccess. The new token works ({account_count} linked account(s) found).")
     print(f"It expires in 7 days (around {expires:%A %b %d}). Run this again before then.")
     print("\nIf this ran on a different machine from the bots, copy the token file")
     print("into the folder the container mounts (the data/tokens folder).")
