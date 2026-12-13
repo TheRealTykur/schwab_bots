@@ -16,9 +16,9 @@
 # cron) that already pass credentials via --env-file or -e.
 set -eu
 
-ENV_FILE="${SCHWAB_ENV_FILE:-/data/schwab.env}"
+env
 
-if [ -f "$ENV_FILE" ]; then
+if [ -f "$SCHWAB_ENV_FILE" ]; then
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
       ''|'#'*) continue ;;
@@ -49,7 +49,7 @@ if [ -f "$ENV_FILE" ]; then
     if [ "${already_set:-}" != "set" ]; then
       export "${key}=${value}"
     fi
-  done < "$ENV_FILE"
+  done < "$SCHWAB_ENV_FILE"
 fi
 
 exec python -m container.entrypoint "$@"

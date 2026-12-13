@@ -1,6 +1,6 @@
 schwab_token.json
 .schwab_env
-schwab_env
+schwab.env
 __pycache__
 google_service_account.json
 
