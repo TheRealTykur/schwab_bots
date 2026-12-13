@@ -46,6 +46,7 @@ COPY config/__init__.py config/master.py ./config/
 COPY support/ ./support/
 COPY bots/ ./bots/
 COPY container/ ./container/
+RUN chmod +x container/docker-entrypoint.sh
 
 RUN useradd --uid 1000 --no-create-home --shell /usr/sbin/nologin bot \
  && mkdir -p /data/tokens /data/logs \
@@ -63,4 +64,8 @@ ENV TZ=America/New_York \
 
 USER bot
 
-ENTRYPOINT ["python", "-m", "container.entrypoint"]
+# docker-entrypoint.sh optionally sources a mounted env file (default
+# /data/schwab.env) before running the bot -- for tools with no --env-file
+# equivalent, such as the UGOS Docker app's GUI. A real env var always wins
+# over the file; if nothing is mounted there, this is a silent no-op.
+ENTRYPOINT ["/app/container/docker-entrypoint.sh"]

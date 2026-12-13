@@ -44,10 +44,7 @@ From the repository root. On a Raspberry Pi, build on the Pi so you get an
 arm64 image.
 
 ```bash
-podman build -t schwab-bots .          # Docker: docker build -t schwab-bots .
-
-# optional: run the unit tests inside the image's toolchain
-podman build --target test .
+sudo docker build -t schwab-bots:latest -t schwab-bots:[y-m-d] .          # Docker: docker build -t schwab-bots .
 ```
 
 The real `bots/*/config.py` files are excluded from the build (`.dockerignore`),
