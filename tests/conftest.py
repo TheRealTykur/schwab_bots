@@ -1,7 +1,20 @@
+import shutil
 import sys
 import types
+from pathlib import Path
 
 import pytest
+
+# The real bots/<bot>/config.py files hold per-machine settings and are
+# gitignored, so a fresh clone only has config.py.example. Create any missing
+# config.py from its template so the suite runs anywhere. An existing config.py
+# is never touched.
+_ROOT = Path(__file__).resolve().parent.parent
+for _bot in ("dca", "balance"):
+    _real = _ROOT / "bots" / _bot / "config.py"
+    _example = _real.with_name("config.py.example")
+    if not _real.exists() and _example.exists():
+        shutil.copyfile(_example, _real)
 
 
 # Unit tests never contact Schwab. If schwab-py is not installed in the
@@ -17,6 +30,9 @@ except ImportError:
     schwab_equities = types.ModuleType("schwab.orders.equities")
 
     schwab_auth.easy_client = lambda **kwargs: None
+    schwab_auth.client_from_token_file = lambda **kwargs: None
+    schwab_auth.client_from_login_flow = lambda **kwargs: None
+    schwab_auth.client_from_manual_flow = lambda **kwargs: None
     schwab_equities.equity_buy_market = lambda symbol, quantity: None
 
     sys.modules["schwab"] = schwab
@@ -36,6 +52,12 @@ class FakeResponse:
 
     def json(self):
         return self._data
+
+
+@pytest.fixture(autouse=True)
+def _no_container_login_flag(monkeypatch):
+    # The container image sets SCHWAB_NO_LOGIN; unit tests must not inherit it.
+    monkeypatch.delenv("SCHWAB_NO_LOGIN", raising=False)
 
 
 @pytest.fixture
