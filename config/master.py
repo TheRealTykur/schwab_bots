@@ -15,7 +15,14 @@ CALLBACK_URL = os.environ.get("SCHWAB_CALLBACK_URL", "https://127.0.0.1:8182")
 
 # Where schwab-py will cache your OAuth token after the one-time browser login.
 ROOT_PATH = Path(__file__).resolve().parent.parent
-TOKEN_PATH = ROOT_PATH / "config" / "tokens" / "schwab_token.json"
+
+# SCHWAB_TOKEN_PATH lets a container point the token at a mounted volume
+# (e.g. /data/tokens/schwab_token.json). When it is unset the default below
+# is used, exactly as before.
+TOKEN_PATH = Path(
+    os.environ.get("SCHWAB_TOKEN_PATH")
+    or ROOT_PATH / "config" / "tokens" / "schwab_token.json"
+)
 
 
 # The "Date" logged for each buy is computed in this timezone explicitly,

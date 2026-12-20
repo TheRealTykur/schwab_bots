@@ -1,4 +1,13 @@
 schwab_token.json
 .schwab_env
+schwab.env
 __pycache__
 google_service_account.json
+
+# container deployment: real secrets/tokens/logs must never be committed
+deploy/schwab.env
+deploy/data/
+*.log
+
+# real per-machine bot settings; the tracked templates are bots/*/config.py.example
+bots/*/config.py

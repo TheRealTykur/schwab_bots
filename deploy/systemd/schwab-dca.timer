@@ -1,0 +1,16 @@
+# Install to ~/.config/systemd/user/ next to schwab-dca.service.
+[Unit]
+Description=Run the Schwab DCA bot on weekday mornings
+
+[Timer]
+# systemd accepts a time zone in the schedule, so this stays at 09:35 New York
+# time regardless of the machine's own time zone.
+OnCalendar=Mon..Fri 09:35 America/New_York
+AccuracySec=1s
+# A run missed while the machine was off is NOT made up afterwards: a buy at a
+# surprise hour is worse than no buy. Change to true if you want catch-up runs.
+Persistent=false
+Unit=schwab-dca.service
+
+[Install]
+WantedBy=timers.target
