@@ -8,9 +8,13 @@ services:
     volumes:
       - ./bots/db_scribe/config.py:/app/bots/db_scribe/config.py:ro
       - ./config/tokens:/data/tokens
-      - ./data/logs:/data/logs
     environment:
       TZ: America/New_York
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
 
   dca:
     build: .
@@ -21,9 +25,13 @@ services:
     volumes:
       - ./bots/dca/config.py:/app/bots/dca/config.py:ro
       - ./config/tokens:/data/tokens
-      - ./data/logs:/data/logs
     environment:
       TZ: America/New_York
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
 
   balance:
     build: .
@@ -34,45 +42,10 @@ services:
     volumes:
       - ./bots/balance/config.py:/app/bots/balance/config.py:ro
       - ./config/tokens:/data/tokens
-      - ./data/logs:/data/logs
     environment:
       TZ: America/New_York
-services:
-  db-scribe:
-    build: .
-    container_name: schwab-db-scribe
-    command: ["db_scribe"]
-    restart: unless-stopped
-    env_file: ./schwab.env
-    volumes:
-      - ./bots/db_scribe/config.py:/app/bots/db_scribe/config.py:ro
-      - ./config/tokens:/data/tokens
-      - ./data/logs:/data/logs
-    environment:
-      TZ: America/New_York
-
-  dca:
-    build: .
-    container_name: schwab-dca
-    command: ["dca_scheduler"]
-    restart: unless-stopped
-    env_file: ./schwab.env
-    volumes:
-      - ./bots/dca/config.py:/app/bots/dca/config.py:ro
-      - ./config/tokens:/data/tokens
-      - ./data/logs:/data/logs
-    environment:
-      TZ: America/New_York
-
-  balance:
-    build: .
-    container_name: schwab-balance
-    command: ["balance_scheduler"]
-    restart: unless-stopped
-    env_file: ./schwab.env
-    volumes:
-      - ./bots/balance/config.py:/app/bots/balance/config.py:ro
-      - ./config/tokens:/data/tokens
-      - ./data/logs:/data/logs
-    environment:
-      TZ: America/New_York
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"

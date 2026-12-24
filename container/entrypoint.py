@@ -16,10 +16,8 @@ Exit codes:
     2  bad usage (missing or unknown command)
 """
 
-import importlib
 import importlib.util
 import logging
-import os
 import runpy
 import sys
 
@@ -39,14 +37,6 @@ CONFIG_MISSING_HINT = (
     "No config found for the {command} bot. Copy bots/{command}/config.py.example "
     "to bots/{command}/config.py, edit it, and mount that file into the container "
     "at /app/bots/{command}/config.py."
-)
-
-LOG_DIR_HINT = (
-    "Cannot write the {command} bot's log file {path}. In the container the log "
-    "belongs in the mounted /data/logs folder (the image sets SCHWAB_LOG_DIR for "
-    "this). If your bots/{command}/config.py is older than config.py.example it "
-    "lacks that support: update its LOG_PATH line to match the template. Also check "
-    "that data/logs exists and is writable by the user the container runs as."
 )
 
 log = logging.getLogger("container.entrypoint")
@@ -94,15 +84,7 @@ def main(argv=None):
         return 1
 
     try:
-        # The bot opens its log file the moment it is imported, so an unwritable
-        # LOG_PATH (typically a config.py from before SCHWAB_LOG_DIR existed) would
-        # surface as a raw PermissionError inside the read-only image. Check first.
-        config = importlib.import_module(f"bots.{command}.config")
-        log_path = getattr(config, "LOG_PATH", None)
-        if log_path and not os.access(os.path.dirname(os.path.abspath(log_path)), os.W_OK):
-            log.error(LOG_DIR_HINT.format(command=command, path=log_path))
-            return 1
-
+        # Application logs go to stdout/stderr and are collected by Docker.
         runpy.run_module(COMMANDS[command], run_name="__main__")
     except Exception as exc:  # SystemExit is deliberately not caught: the bots'
         # own sys.exit(...) codes pass straight through.

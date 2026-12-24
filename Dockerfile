@@ -4,9 +4,9 @@
 #   tests:  podman build --target test .
 #   run:    see deploy/README.md
 #
-# The image holds CODE ONLY. Credentials, the Schwab token, your bots/*/config.py
-# files and the logs all live on the host and are mounted in at run time, so
-# nothing personal is ever baked into a layer and the image can be rebuilt or
+# The image holds CODE ONLY. Credentials and the Schwab token are mounted at run
+# time; application logs are sent to stdout/stderr and collected by Docker.
+# Nothing personal is baked into a layer, so the image can be rebuilt or
 # rolled back without touching any of it. (.dockerignore keeps the real
 # config.py files out of the build; only the config.py.example templates ship.)
 
@@ -49,7 +49,7 @@ COPY container/ ./container/
 RUN chmod +x container/docker-entrypoint.sh
 
 RUN useradd --uid 1000 --no-create-home --shell /usr/sbin/nologin bot \
- && mkdir -p /data/tokens /data/logs \
+ && mkdir -p /data/tokens \
  && chown -R bot:bot /data \
  && chmod -R a+rX /app
 
@@ -59,7 +59,6 @@ RUN useradd --uid 1000 --no-create-home --shell /usr/sbin/nologin bot \
 ENV TZ=America/New_York \
     HOME=/tmp \
     SCHWAB_TOKEN_PATH=/data/tokens/schwab_token.json \
-    SCHWAB_LOG_DIR=/data/logs \
     SCHWAB_NO_LOGIN=1
 
 USER bot

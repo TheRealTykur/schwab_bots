@@ -108,17 +108,14 @@ def test_template_holds_only_placeholders_and_is_in_dry_run(bot):
         assert namespace["SYMBOL"] == "????"
 
 
-@pytest.mark.parametrize("bot, logname", [("dca", "dca_bot.log"), ("balance", "rebalance_bot.log")])
-def test_log_goes_next_to_the_config_by_default_and_honours_schwab_log_dir(bot, logname, monkeypatch):
-    monkeypatch.delenv("SCHWAB_LOG_DIR", raising=False)
-    default = _load_example(bot)["LOG_PATH"]
-    assert default == str(ROOT / "bots" / bot / logname)
+@pytest.mark.parametrize("bot", ["dca", "balance", "db_scribe"])
+def test_bot_logging_uses_stdout_and_templates_have_no_file_log_setting(bot):
+    source = (ROOT / "bots" / bot / "bot.py").read_text()
+    template = _assigned_names(ROOT / "bots" / bot / "config.py.example")
 
-    monkeypatch.setenv("SCHWAB_LOG_DIR", "/data/logs")
-    assert _load_example(bot)["LOG_PATH"] == f"/data/logs/{logname}"
-
-    monkeypatch.setenv("SCHWAB_LOG_DIR", "")
-    assert _load_example(bot)["LOG_PATH"] == default
+    assert "logging.StreamHandler(sys.stdout)" in source
+    assert "filename=config.LOG_PATH" not in source
+    assert "LOG_PATH" not in template
 
 
 # ------------------------------------------------------------ ignore files
@@ -174,12 +171,21 @@ def test_runtime_stage_copies_an_explicit_list_not_the_whole_context():
     assert "list_accounts" not in runtime and "setup_schwab" not in runtime
 
 
+def test_compose_uses_docker_logs_with_rotation_and_no_host_log_mount():
+    compose = (ROOT / "docker-compose.yml").read_text()
+
+    assert "./data/logs:/data/logs" not in compose
+    assert compose.count("driver: json-file") == 3
+    assert compose.count('max-size: "10m"') == 3
+    assert compose.count('max-file: "5"') == 3
+
+
 def test_image_is_one_shot_unprivileged_and_never_logs_in():
     runtime = _dockerfile().split("AS runtime", 1)[1]
 
     assert "SCHWAB_NO_LOGIN=1" in runtime
     assert "SCHWAB_TOKEN_PATH=/data/tokens/schwab_token.json" in runtime
-    assert "SCHWAB_LOG_DIR=/data/logs" in runtime
+    assert "SCHWAB_LOG_DIR" not in runtime
     assert re.search(r"^USER bot$", runtime, re.M)
     assert 'ENTRYPOINT ["/app/container/docker-entrypoint.sh"]' in runtime
     assert "CMD" not in runtime

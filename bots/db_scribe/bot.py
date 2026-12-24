@@ -18,11 +18,11 @@ from zoneinfo import ZoneInfo
 from bots.db_scribe import config
 from config import master as master_config
 
-logging.basicConfig(filename=config.LOG_PATH, level=logging.INFO,
-                    format="%(asctime)s [%(levelname)s] %(message)s")
-console = logging.StreamHandler(sys.stdout)
-console.setLevel(logging.INFO)
-logging.getLogger().addHandler(console)
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+    handlers=[logging.StreamHandler(sys.stdout)],
+)
 log = logging.getLogger("db_scribe_bot")
 
 from support import accounts as AccountSupport

@@ -10,7 +10,7 @@ three separate, persistent containers:
 | `balance` | Weekdays at 09:31 ET | Runs the allocation/rebalance strategy once per day |
 
 All scheduling uses `America/New_York`, which follows EST/EDT automatically.
-The containers remain running and use `restart: unless-stopped`.
+The containers remain running and use `restart: unless-stopped`. Application logs go to stdout/stderr and are collected by Docker, with each service limited to five 10 MB log files.
 
 ## 1. Configure credentials and bot settings
 
@@ -21,7 +21,6 @@ cp deploy/schwab.env.example deploy/schwab.env
 cp bots/db_scribe/config.py.example bots/db_scribe/config.py
 cp bots/dca/config.py.example bots/dca/config.py
 cp bots/balance/config.py.example bots/balance/config.py
-mkdir -p data/logs
 chmod 700 config/tokens
 chmod 600 deploy/schwab.env
 ```

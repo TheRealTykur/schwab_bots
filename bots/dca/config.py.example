@@ -10,7 +10,6 @@ config.py is gitignored, so your real settings (ACCOUNT_HASH, DRY_RUN, ...) can
 never be committed by accident. Nothing here talks to the network.
 """
 
-import os
 
 # --- Strategy settings -------------------------------------------------------
 SYMBOL = "????"                # the single ticker you're dollar-cost-averaging into
@@ -25,10 +24,3 @@ ACCOUNT_HASH = "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX"
 
 # --- Safety rails -------------------------------------------------------------
 DRY_RUN = True                 # True = log what would happen, place NO real orders
-
-# --- Bookkeeping --------------------------------------------------------------
-# SCHWAB_LOG_DIR moves the log into another folder (the container image sets it
-# to /data/logs, which is the folder you mount). Unset, the log sits next to this file.
-LOG_PATH = os.path.join(
-    os.environ.get("SCHWAB_LOG_DIR") or os.path.dirname(__file__), "dca_bot.log"
-)
