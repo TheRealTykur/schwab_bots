@@ -1,0 +1,133 @@
+from datetime import date
+from unittest.mock import MagicMock, Mock, patch
+
+import pytest
+from bots.db_scribe import bot, config
+
+NY = __import__('zoneinfo').ZoneInfo('America/New_York')
+
+
+def buy(activity_id=123, cost=-50, account_number='47880358'):
+    return {
+        "activityId": activity_id,
+        "accountNumber": account_number,
+        "type": "TRADE",
+        "status": "VALID",
+        "tradeDate": "2026-08-04T14:30:00+0000",
+        "transferItems": [{
+            "instrument": {"assetType": "EQUITY", "symbol": "SCHD"},
+            "amount": 1.5,
+            "price": 33.33,
+            "cost": cost,
+            "positionEffect": "OPENING",
+        }],
+    }
+
+
+def test_extract_trade_details_identifies_buy_and_sell():
+    assert bot.extract_trade_details(buy())['instruction'] == 'BUY'
+    assert bot.extract_trade_details(buy(cost=50))['instruction'] == 'SELL'
+
+
+def test_extract_trade_details_ignores_currency_fee_legs():
+    transaction = buy()
+    transaction['transferItems'].insert(0, {
+        "instrument": {"assetType": "CURRENCY", "symbol": "CURRENCY_USD"},
+        "amount": 0, "price": 0, "cost": 0, "feeType": "COMMISSION",
+    })
+    details = bot.extract_trade_details(transaction)
+    assert details['symbol'] == 'SCHD'
+    assert details['account_number'] == '47880358'
+
+
+def test_extract_trade_details_ignores_invalid_activity():
+    transaction = buy()
+    transaction['status'] = 'PENDING'
+    assert bot.extract_trade_details(transaction) is None
+
+
+def test_db_account_mapping_uses_optional_schwab_account_number():
+    conn = MagicMock()
+    cursor = conn.cursor.return_value.__enter__.return_value
+    cursor.fetchall.return_value = [(4, '47880358'), (9, '74179538')]
+    assert bot.get_db_account_mappings(conn) == {'47880358': 4, '74179538': 9}
+    assert 'schwab_account_number' in cursor.execute.call_args.args[0]
+
+
+def test_get_linked_schwab_accounts_maps_account_numbers_to_hashes():
+    client = Mock()
+    client.get_account_numbers.return_value.json.return_value = [
+        {'accountNumber': '47880358', 'hashValue': 'hash-a'},
+        {'accountNumber': '74179538', 'hashValue': 'hash-b'},
+    ]
+    assert bot.get_linked_schwab_accounts(client) == {
+        '47880358': 'hash-a', '74179538': 'hash-b'
+    }
+
+
+def test_stage_buy_uses_account_activity_pair_and_processed_ledger():
+    conn = MagicMock()
+    conn.cursor.return_value.__enter__.return_value.fetchone.return_value = (7,)
+    details = bot.extract_trade_details(buy())
+    assert bot.stage_buy(conn, 9, details) is True
+    sql, params = conn.cursor.return_value.__enter__.return_value.execute.call_args.args
+    assert 'ON CONFLICT (account_id, broker_activity_id) DO NOTHING' in sql
+    assert 'processed_schwab_activities' in sql
+    assert params[:2] == (9, '123')
+    assert params[-2:] == (9, '123')
+
+
+def test_stage_buy_rejects_missing_activity_id_or_account_number():
+    conn = MagicMock()
+    with pytest.raises(ValueError):
+        bot.stage_buy(conn, 9, {"symbol": "SCHD", "trade_date": "2026-08-04T14:30:00+0000"})
+    details = bot.extract_trade_details(buy())
+    details['account_number'] = ''
+    with pytest.raises(ValueError):
+        bot.stage_buy(conn, 9, details)
+
+
+def test_poll_account_once_stages_only_valid_buys_for_expected_account():
+    client = Mock()
+    client.get_transactions.return_value.json.return_value = [
+        buy(), buy(124, 10), buy(125, -25, account_number='74179538')
+    ]
+    client.Transactions.TransactionType.TRADE = 'TRADE'
+    conn = MagicMock()
+    with patch.object(config, 'DRY_RUN', False), patch.object(bot, 'stage_buy', return_value=True) as stage:
+        bot.poll_account_once(client, '47880358', 'hash-a', 4, conn, NY)
+    stage.assert_called_once()
+    conn.commit.assert_called_once()
+    assert stage.call_args.args[1] == 4
+
+
+def test_poll_account_once_dry_run_does_not_write():
+    client = Mock()
+    client.get_transactions.return_value.json.return_value = [buy()]
+    client.Transactions.TransactionType.TRADE = 'TRADE'
+    with patch.object(config, 'DRY_RUN', True), patch.object(bot, 'stage_buy') as stage:
+        bot.poll_account_once(client, '47880358', 'hash-a', 4, MagicMock(), NY)
+    stage.assert_not_called()
+
+
+def test_promote_pending_inserts_ledger_then_deletes_staging_rows_atomically():
+    conn = MagicMock()
+    cursor = conn.cursor.return_value.__enter__.return_value
+    cursor.fetchall.return_value = [
+        (1, 4, '123', 'SCHD', 2, 30, date(2026, 8, 4))
+    ]
+    # First fetchone checks processed_schwab_activities and reports not processed.
+    cursor.fetchone.return_value = None
+    assert bot.promote_pending(conn, date(2026, 8, 4)) == 1
+    assert conn.__enter__.called
+    sql_calls = [call.args[0] for call in cursor.execute.call_args_list]
+    assert any('INSERT INTO transactions' in sql for sql in sql_calls)
+    assert any('INSERT INTO processed_schwab_activities' in sql for sql in sql_calls)
+    assert any('DELETE FROM daily_storage_transactions' in sql for sql in sql_calls)
+    assert not any('promoted_at' in sql for sql in sql_calls)
+
+
+def test_clock_parser_supports_minutes():
+    assert bot._parse_clock('09:00').hour == 9
+    assert bot._parse_clock('09:00').minute == 0
+    assert bot._parse_clock('16:00').hour == 16

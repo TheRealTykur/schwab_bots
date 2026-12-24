@@ -13,8 +13,8 @@ from container import entrypoint
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def test_commands_cover_both_bots_and_point_at_real_modules():
-    assert set(entrypoint.COMMANDS) == {"dca", "balance"}
+def test_commands_cover_every_bot_and_point_at_real_modules():
+    assert set(entrypoint.COMMANDS) == {"dca", "balance", "db_scribe"}
     for module in entrypoint.COMMANDS.values():
         assert importlib.util.find_spec(module) is not None
 
@@ -32,7 +32,7 @@ def test_bad_usage_exits_2_prints_usage_and_runs_nothing(argv, capsys):
 
 @pytest.mark.parametrize(
     "command, module",
-    [("dca", "bots.dca.bot"), ("balance", "bots.balance.bot")],
+    [("dca", "bots.dca.bot"), ("balance", "bots.balance.bot"), ("db_scribe", "bots.db_scribe.bot")],
 )
 def test_command_runs_the_matching_bot_as_main(command, module):
     with patch.object(entrypoint.runpy, "run_module") as run_module:

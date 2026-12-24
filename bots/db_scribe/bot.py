@@ -1,0 +1,284 @@
+"""Long-running Schwab trade collector.
+
+On weekdays from 09:00 through 15:59 America/New_York, poll every linked
+Schwab account that is explicitly mapped to an ``accounts`` row by
+``accounts.schwab_account_number``. Valid opening BUY trades are staged in
+PostgreSQL using the account/activity ID pair as an idempotency key.
+
+At/after 16:00 ET, staged rows are copied into ``transactions``. The same
+PostgreSQL transaction records the activity ID in a permanent deduplication
+ledger and deletes the staged rows. A failure rolls back all three operations.
+"""
+import logging
+import sys
+import time
+from datetime import datetime, time as dt_time
+from zoneinfo import ZoneInfo
+
+from bots.db_scribe import config
+from config import master as master_config
+
+logging.basicConfig(filename=config.LOG_PATH, level=logging.INFO,
+                    format="%(asctime)s [%(levelname)s] %(message)s")
+console = logging.StreamHandler(sys.stdout)
+console.setLevel(logging.INFO)
+logging.getLogger().addHandler(console)
+log = logging.getLogger("db_scribe_bot")
+
+from support import accounts as AccountSupport
+try:
+    import psycopg2
+except ImportError:
+    print("psycopg2 is not installed. Run: pip install psycopg2-binary")
+    sys.exit(1)
+
+
+def connect_to_db():
+    return psycopg2.connect(host=config.DB_HOST, port=config.DB_PORT,
+                            dbname=config.DB_NAME, user=config.DB_USER,
+                            password=config.DB_PASSWORD)
+
+
+def get_db_account_mappings(conn):
+    """Return Schwab account number -> local accounts.id for mapped accounts."""
+    with conn.cursor() as cur:
+        cur.execute("""
+            SELECT id, BTRIM(schwab_account_number)
+            FROM accounts
+            WHERE schwab_account_number IS NOT NULL
+              AND BTRIM(schwab_account_number) <> ''
+        """)
+        rows = cur.fetchall()
+    return {str(account_number): account_id for account_id, account_number in rows}
+
+
+def get_linked_schwab_accounts(client):
+    """Return Schwab account number -> API hash for all linked accounts."""
+    response = client.get_account_numbers()
+    response.raise_for_status()
+    result = {}
+    for account in response.json():
+        account_number = account.get("accountNumber")
+        account_hash = account.get("hashValue")
+        if account_number and account_hash:
+            result[str(account_number)] = account_hash
+    return result
+
+
+def get_todays_trade_transactions(client, account_hash, local_tz):
+    now_local = datetime.now(local_tz)
+    midnight = datetime.combine(now_local.date(), dt_time.min, tzinfo=local_tz)
+    response = client.get_transactions(
+        account_hash,
+        start_date=midnight,
+        end_date=now_local,
+        transaction_types=client.Transactions.TransactionType.TRADE,
+    )
+    response.raise_for_status()
+    return response.json()
+
+
+def extract_trade_details(transaction):
+    """Extract one security BUY/SELL leg; ignore currency and fee transfer items."""
+    if transaction.get("type") not in (None, "TRADE"):
+        return None
+    if transaction.get("status") not in (None, "VALID"):
+        return None
+
+    for item in transaction.get("transferItems", []):
+        instrument = item.get("instrument", {})
+        if instrument.get("assetType") == "CURRENCY":
+            continue
+        if not instrument.get("symbol"):
+            continue
+        cost = item.get("cost")
+        amount = item.get("amount")
+        price = item.get("price")
+        if cost is None or amount is None or price is None:
+            continue
+        position_effect = item.get("positionEffect")
+        # Schwab reports buys as negative costs. OPENING is expected for a
+        # purchase that adds shares; do not stage closing/short-cover legs.
+        instruction = "BUY" if float(cost) < 0 else "SELL"
+        return {
+            "activity_id": transaction.get("activityId"),
+            "account_number": str(transaction.get("accountNumber") or ""),
+            "symbol": instrument["symbol"],
+            "quantity": abs(float(amount)),
+            "price": float(price),
+            "instruction": instruction,
+            "position_effect": position_effect,
+            "trade_date": transaction.get("tradeDate") or transaction.get("time"),
+        }
+    return None
+
+
+def _parse_schwab_date(value):
+    return datetime.strptime(value, "%Y-%m-%dT%H:%M:%S%z").date()
+
+
+def stage_buy(conn, account_id, details):
+    """Stage a BUY unless its Schwab activity ID has already been promoted."""
+    if not details.get("activity_id"):
+        raise ValueError("Schwab BUY has no activityId; refusing unsafe non-deduplicated insert")
+    if not details.get("account_number"):
+        raise ValueError("Schwab transaction has no accountNumber; refusing unsafe account mapping")
+    with conn.cursor() as cur:
+        cur.execute("""
+            INSERT INTO daily_storage_transactions
+                (account_id, broker_activity_id, symbol, quantity, price, trade_date)
+            SELECT %s, %s, %s, %s, %s, %s
+            WHERE NOT EXISTS (
+                SELECT 1 FROM processed_schwab_activities
+                WHERE account_id = %s AND broker_activity_id = %s
+            )
+            ON CONFLICT (account_id, broker_activity_id) DO NOTHING
+            RETURNING id
+        """, (
+            account_id, str(details["activity_id"]), details["symbol"],
+            details["quantity"], details["price"], _parse_schwab_date(details["trade_date"]),
+            account_id, str(details["activity_id"]),
+        ))
+        return cur.fetchone() is not None
+
+
+def promote_pending(conn, through_date):
+    """Atomically insert, ledger, and delete every pending staged transaction."""
+    try:
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    SELECT id, account_id, broker_activity_id, symbol, quantity, price, trade_date
+                    FROM daily_storage_transactions
+                    WHERE trade_date <= %s
+                    ORDER BY id
+                    FOR UPDATE
+                """, (through_date,))
+                rows = cur.fetchall()
+                for (row_id, account_id, activity_id, symbol, quantity,
+                     price, trade_date) in rows:
+                    # The ledger protects against re-import if Schwab returns an
+                    # activity again after its staging row has been deleted.
+                    cur.execute("""
+                        SELECT 1 FROM processed_schwab_activities
+                        WHERE account_id = %s AND broker_activity_id = %s
+                    """, (account_id, activity_id))
+                    already_processed = cur.fetchone() is not None
+                    if not already_processed:
+                        cur.execute("""
+                            INSERT INTO transactions
+                                (account_id, symbol, quantity, price, trade_date)
+                            VALUES (%s, %s, %s, %s, %s)
+                        """, (account_id, symbol, quantity, price, trade_date))
+                        cur.execute("""
+                            INSERT INTO processed_schwab_activities
+                                (account_id, broker_activity_id)
+                            VALUES (%s, %s)
+                            ON CONFLICT (account_id, broker_activity_id) DO NOTHING
+                        """, (account_id, activity_id))
+                    # Delete only after the transaction insert and ledger write
+                    # have succeeded (all are in this same DB transaction).
+                    cur.execute("DELETE FROM daily_storage_transactions WHERE id = %s", (row_id,))
+        return len(rows)
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def poll_account_once(client, account_number, account_hash, db_account_id, conn, local_tz):
+    transactions = get_todays_trade_transactions(client, account_hash, local_tz)
+    log.info("Poll account %s: found %d trade transaction(s) today so far.",
+             account_number, len(transactions))
+    staged = 0
+    for transaction in transactions:
+        details = extract_trade_details(transaction)
+        if not details or details["instruction"] != "BUY":
+            continue
+        if details["account_number"] != str(account_number):
+            log.error("Skipping activity %s: response accountNumber %r does not match requested account %s.",
+                      details.get("activity_id"), details["account_number"], account_number)
+            continue
+        if details.get("position_effect") not in (None, "OPENING"):
+            continue
+        if details["quantity"] <= 0 or details["price"] < 0:
+            log.warning("Skipping invalid BUY activity %s for %s.", details["activity_id"], account_number)
+            continue
+        if config.DRY_RUN:
+            log.info("[DRY RUN] Would stage %s shares of %s for account %s (activityId=%s)",
+                     details["quantity"], details["symbol"], account_number, details["activity_id"])
+            continue
+        if stage_buy(conn, db_account_id, details):
+            staged += 1
+            log.info("Staged BUY: %s shares %s for account %s (activityId=%s)",
+                     details["quantity"], details["symbol"], account_number, details["activity_id"])
+    if staged:
+        conn.commit()
+    log.info("Poll complete for account %s: %d new BUY(s) staged.", account_number, staged)
+
+
+def _parse_clock(value):
+    hour, minute = value.split(":", 1)
+    return dt_time(int(hour), int(minute))
+
+
+def main():
+    log.info("=== db_scribe starting (DRY_RUN=%s) ===", config.DRY_RUN)
+    conn = connect_to_db()
+    try:
+        local_tz = ZoneInfo(master_config.LOCAL_TIMEZONE)
+        account_mappings = get_db_account_mappings(conn)
+        conn.commit()
+        if not account_mappings:
+            raise RuntimeError(
+                "No Schwab account mappings found. Populate accounts.schwab_account_number "
+                "for each brokerage account db-scribe should monitor."
+            )
+
+        client = AccountSupport.get_client()
+        linked_accounts = get_linked_schwab_accounts(client)
+        mapped_accounts = {
+            number: (linked_accounts[number], db_id)
+            for number, db_id in account_mappings.items()
+            if number in linked_accounts
+        }
+        for number in account_mappings.keys() - linked_accounts.keys():
+            log.warning("Local account number %s is not linked to the configured Schwab token.", number)
+        for number in linked_accounts.keys() - account_mappings.keys():
+            log.warning("Schwab account %s has no matching accounts.schwab_account_number; it will be skipped.", number)
+        if not mapped_accounts:
+            raise RuntimeError("No Schwab accounts could be mapped to PostgreSQL accounts rows.")
+
+        start = _parse_clock(config.POLL_START_TIME)
+        close = _parse_clock(config.MARKET_CLOSE_TIME)
+        log.info("Monitoring %d mapped Schwab account(s): %s", len(mapped_accounts),
+                 ", ".join(sorted(mapped_accounts)))
+        while True:
+            now = datetime.now(local_tz)
+            today = now.date()
+            current_time = now.time().replace(tzinfo=None)
+            if now.weekday() < 5 and start <= current_time < close:
+                for account_number, (account_hash, db_account_id) in mapped_accounts.items():
+                    try:
+                        poll_account_once(client, account_number, account_hash,
+                                          db_account_id, conn, local_tz)
+                    except Exception:
+                        conn.rollback()
+                        log.exception("Poll failed for Schwab account %s; will retry next cycle.",
+                                      account_number)
+                time.sleep(config.POLL_INTERVAL_SECONDS)
+            elif now.weekday() < 5 and current_time >= close:
+                if not config.DRY_RUN:
+                    try:
+                        promoted = promote_pending(conn, today)
+                        log.info("End-of-day promotion: %d staged transaction(s) inserted and removed.", promoted)
+                    except Exception:
+                        log.exception("End-of-day promotion failed; staged rows retained for retry.")
+                time.sleep(config.IDLE_CHECK_SECONDS)
+            else:
+                time.sleep(config.IDLE_CHECK_SECONDS)
+    finally:
+        conn.close()
+
+
+if __name__ == "__main__":
+    main()

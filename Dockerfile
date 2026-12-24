@@ -60,8 +60,7 @@ ENV TZ=America/New_York \
     HOME=/tmp \
     SCHWAB_TOKEN_PATH=/data/tokens/schwab_token.json \
     SCHWAB_LOG_DIR=/data/logs \
-    SCHWAB_NO_LOGIN=1 \
-    SCHWAB_ENV_FILE=/data/schwab.env
+    SCHWAB_NO_LOGIN=1
 
 USER bot
 

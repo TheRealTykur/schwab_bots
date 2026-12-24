@@ -71,22 +71,87 @@ def test_failed_login_leaves_the_existing_token_untouched(tmp_path, monkeypatch)
     assert not list(tmp_path.glob("*.new"))
 
 
-def test_a_token_that_fails_verification_is_never_installed(tmp_path, monkeypatch):
+def _responding_with(status_code):
+    """A client whose get_account_numbers() fails with a given HTTP status,
+    using an exception shaped like httpx's (a .response.status_code)."""
+    client = Mock()
+    error = Exception(f"HTTP {status_code}")
+    error.response = Mock(status_code=status_code)
+    client.get_account_numbers.return_value.raise_for_status.side_effect = error
+    return client
+
+
+@pytest.mark.parametrize("status_code", [401, 403])
+def test_a_rejected_token_is_never_installed_and_is_not_retried(tmp_path, monkeypatch, status_code):
     token = tmp_path / "schwab_token.json"
     token.write_text("OLD-TOKEN")
+    client = _responding_with(status_code)
 
     def login(api_key, app_secret, callback_url, token_path):
         Path(token_path).write_text("BAD-TOKEN")
-        client = Mock()
-        client.get_account_numbers.return_value.raise_for_status.side_effect = RuntimeError("HTTP 401")
         return client
 
     monkeypatch.setattr(setup, "client_from_login_flow", login)
+    monkeypatch.setattr(setup, "VERIFY_RETRY_DELAY_SECONDS", 0)
 
-    with pytest.raises(RuntimeError, match="401"):
+    with pytest.raises(Exception, match=str(status_code)):
         setup.create_token(False, token, "key", "secret", CALLBACK)
 
     assert token.read_text() == "OLD-TOKEN"
+    assert client.get_account_numbers.call_count == 1, "401/403 must not be retried"
+
+
+def test_a_persistent_5xx_installs_the_token_anyway_after_retrying(tmp_path, monkeypatch):
+    # The login itself worked; only the verification call can't get through.
+    # Throwing the new token away over a server hiccup is worse than keeping
+    # an unverified-but-real token, so this must still install it.
+    token = tmp_path / "schwab_token.json"
+    token.write_text("OLD-TOKEN")
+    client = _responding_with(503)
+
+    def login(api_key, app_secret, callback_url, token_path):
+        Path(token_path).write_text("NEW-TOKEN")
+        return client
+
+    monkeypatch.setattr(setup, "client_from_login_flow", login)
+    monkeypatch.setattr(setup, "VERIFY_RETRY_DELAY_SECONDS", 0)
+
+    count = setup.create_token(False, token, "key", "secret", CALLBACK)
+
+    assert token.read_text() == "NEW-TOKEN"
+    assert count == "?"
+    assert client.get_account_numbers.call_count == setup.VERIFY_RETRIES
+
+
+def test_verification_recovers_within_the_retry_budget(tmp_path, monkeypatch):
+    token = tmp_path / "schwab_token.json"
+    token.write_text("OLD-TOKEN")
+    attempts = {"n": 0}
+
+    def get_account_numbers():
+        attempts["n"] += 1
+        result = Mock()
+        if attempts["n"] < 2:
+            result.raise_for_status.side_effect = _responding_with(503).get_account_numbers.return_value.raise_for_status.side_effect
+        else:
+            result.raise_for_status.side_effect = None
+            result.json.return_value = [{}, {}, {}]
+        return result
+
+    def login(api_key, app_secret, callback_url, token_path):
+        Path(token_path).write_text("NEW-TOKEN")
+        client = Mock()
+        client.get_account_numbers.side_effect = get_account_numbers
+        return client
+
+    monkeypatch.setattr(setup, "client_from_login_flow", login)
+    monkeypatch.setattr(setup, "VERIFY_RETRY_DELAY_SECONDS", 0)
+
+    count = setup.create_token(False, token, "key", "secret", CALLBACK)
+
+    assert token.read_text() == "NEW-TOKEN"
+    assert count == 3
+    assert attempts["n"] == 2
 
 
 def test_manual_flag_uses_the_copy_paste_flow(tmp_path, monkeypatch):

@@ -181,8 +181,10 @@ def test_image_is_one_shot_unprivileged_and_never_logs_in():
     assert "SCHWAB_TOKEN_PATH=/data/tokens/schwab_token.json" in runtime
     assert "SCHWAB_LOG_DIR=/data/logs" in runtime
     assert re.search(r"^USER bot$", runtime, re.M)
-    assert 'ENTRYPOINT ["python", "-m", "container.entrypoint"]' in runtime
+    assert 'ENTRYPOINT ["/app/container/docker-entrypoint.sh"]' in runtime
     assert "CMD" not in runtime
+    # the wrapper must still end up running the real bot dispatcher
+    assert "exec python -m container.entrypoint" in (ROOT / "container" / "docker-entrypoint.sh").read_text()
 
 
 def test_dockerignore_keeps_secrets_tokens_and_logs_out_of_the_image():

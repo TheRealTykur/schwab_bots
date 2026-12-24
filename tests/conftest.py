@@ -10,7 +10,7 @@ import pytest
 # config.py from its template so the suite runs anywhere. An existing config.py
 # is never touched.
 _ROOT = Path(__file__).resolve().parent.parent
-for _bot in ("dca", "balance"):
+for _bot in ("dca", "balance", "db_scribe"):
     _real = _ROOT / "bots" / _bot / "config.py"
     _example = _real.with_name("config.py.example")
     if not _real.exists() and _example.exists():
@@ -39,6 +39,17 @@ except ImportError:
     sys.modules["schwab.auth"] = schwab_auth
     sys.modules["schwab.orders"] = schwab_orders
     sys.modules["schwab.orders.equities"] = schwab_equities
+
+
+# Same idea for psycopg2 -- db_scribe imports it at module load time, but unit
+# tests never touch a real database (every test patches connect_to_db /
+# get_db_account_id / insert_transaction directly).
+try:
+    import psycopg2  # noqa: F401
+except ImportError:
+    psycopg2 = types.ModuleType("psycopg2")
+    psycopg2.connect = lambda **kwargs: None
+    sys.modules["psycopg2"] = psycopg2
 
 
 class FakeResponse:

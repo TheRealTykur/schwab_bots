@@ -7,9 +7,9 @@ The repository currently contains:
 - **DCA bot**: buys a configured number of shares of one ticker.
 - **Rebalance bot**: buys underweight securities based on configured target allocations.
 - **Shared configuration**: Schwab API credentials, callback URL, token location, and timezone.
-- **Support code**: shared account and market-data utilities.
-- **Tests**: some Unit Tests to verifiy i didnt break any logic
-- **Debug scripts**: tools for checking authentication and linked Schwab accounts.
+- **Support code**: shared account, market-data, and statistical-metrics utilities.
+- **Tests**: a unit test suite that runs against a stub of `schwab-py`, so it needs no real credentials or network access.
+- **Debug scripts**: tools for checking holdings, order history, and the most recent trade for a given bot's account.
 
 > **Warning:** These bots can place real trades. Keep `DRY_RUN = True` while you set up and test.
 
@@ -106,17 +106,14 @@ pip install -r requirements.txt
 
 The project uses `schwab-py` to handle Schwab authentication.
 
-First, make sure the token directory exists:
-
-```bash
-mkdir -p config/tokens
-```
-
-Then run:
+Run:
 
 ```bash
 python3 -m config.setup_schwab_auth_token
 ```
+
+This creates `config/tokens/` itself (with restrictive `0700` permissions) if
+it doesn't already exist, so there's no setup step before running it.
 
 The authentication process will open the Schwab authorization flow.
 
@@ -144,7 +141,7 @@ cp bots/dca/config.py.example bots/dca/config.py
 cp bots/balance/config.py.example bots/balance/config.py
 ```
 
-`bots/*/config.py` is gitignored, so your real `ACCOUNT_HASH` and settings are
+`bots/*/config.py` is gitignored, so your real account hashes and settings are
 never committed. (If your repo already tracks the old `config.py` files, untrack
 them once and keep your local copies:
 `git rm --cached bots/dca/config.py bots/balance/config.py`.) The unit tests
@@ -274,32 +271,12 @@ until the strategy has been tested.
 
 ## 7. Running the Bots and Unit Tests
 
-From the repository root, the intended package-style commands are:
-
-```bash
-python3 -m bots.dca.bot
-```
-
-and:
-
-```bash
-python3 -m bots.balance.bot
-```
-
-The bots do not contain their own scheduler.
-
-For automated execution on Unix/Linux, use something such as:
-
-- `cron`
-- `systemd`
-- another process scheduler
-
-Make sure the bot is only invoked as often as intended. The DCA bot does not currently prevent multiple executions on the same day.
-
-Example cron job:
-```crontab
-31 9 * * 1-5 cd /home/schwab_bots && . /home/.schwab_env && /usr/bin/python3 -m bots.<bot to run>.bot
-```
+For automated deployment, use the unified Docker Compose configuration at the
+repository root. It runs db-scribe as a persistent market-hours collector and
+runs DCA and balance once each weekday at 09:31 ET, using PostgreSQL-backed
+execution records and a configurable short catch-up window. No cron jobs or host
+systemd timers are required. See [`deploy/README.md`](deploy/README.md) for
+configuration, the PostgreSQL migration, and operating instructions.
 
 Running Unit Tests:
 ```bash
@@ -310,8 +287,8 @@ python3 -m pytest
 # Work in Progress
 The following items were identified during the code review and still need to be addressed.
 
-- [ ] **Add Database Support**
-  - Add writing to a PostgreSQL database (Comming in December 2026 or January 2027)
+- [x] **Add Database Support**
+  - db-scribe stages Schwab BUY activities in PostgreSQL and promotes them to the main transactions table after market close.
 
 - [ ] **Add Debug Scripts**
   - Add more debug scripts for ease of use.
