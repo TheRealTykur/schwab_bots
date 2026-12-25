@@ -131,3 +131,42 @@ def test_clock_parser_supports_minutes():
     assert bot._parse_clock('09:00').hour == 9
     assert bot._parse_clock('09:00').minute == 0
     assert bot._parse_clock('16:00').hour == 16
+
+
+
+def test_end_of_day_promotion_runs_only_once_per_date():
+    conn = MagicMock()
+    today = date(2026, 12, 24)
+    with patch.object(bot, "promote_pending", return_value=2) as promote, \
+         patch.object(bot.log, "info") as log_info:
+        completed = bot.promote_end_of_day_once(conn, today, None)
+        completed_again = bot.promote_end_of_day_once(conn, today, completed)
+
+    assert completed == today
+    assert completed_again == today
+    promote.assert_called_once_with(conn, today)
+    log_info.assert_called_once()
+
+
+def test_empty_end_of_day_promotion_is_quiet_but_marks_date_complete():
+    conn = MagicMock()
+    today = date(2026, 12, 24)
+    with patch.object(bot, "promote_pending", return_value=0) as promote, \
+         patch.object(bot.log, "info") as log_info:
+        completed = bot.promote_end_of_day_once(conn, today, None)
+        completed_again = bot.promote_end_of_day_once(conn, today, completed)
+
+    assert completed == today
+    assert completed_again == today
+    promote.assert_called_once_with(conn, today)
+    log_info.assert_not_called()
+
+
+def test_failed_end_of_day_promotion_does_not_mark_date_complete():
+    conn = MagicMock()
+    today = date(2026, 12, 24)
+    with patch.object(bot, "promote_pending", side_effect=RuntimeError("db unavailable")) as promote:
+        with pytest.raises(RuntimeError, match="db unavailable"):
+            bot.promote_end_of_day_once(conn, today, None)
+
+    promote.assert_called_once_with(conn, today)

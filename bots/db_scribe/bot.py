@@ -221,6 +221,25 @@ def _parse_clock(value):
     return dt_time(int(hour), int(minute))
 
 
+def promote_end_of_day_once(conn, today, last_promotion_date):
+    """Promote staged trades once per local trading date.
+
+    A failed promotion raises and leaves the date unmarked so the main loop
+    retries on its next check. A successful empty promotion still marks the
+    date complete, but stays quiet to avoid repetitive zero-row log messages.
+    """
+    if last_promotion_date == today:
+        return last_promotion_date
+
+    promoted = promote_pending(conn, today)
+    if promoted:
+        log.info(
+            "End-of-day promotion: %d staged transaction(s) inserted and removed.",
+            promoted,
+        )
+    return today
+
+
 def main():
     log.info("=== db_scribe starting (DRY_RUN=%s) ===", config.DRY_RUN)
     conn = connect_to_db()
@@ -252,6 +271,10 @@ def main():
         close = _parse_clock(config.MARKET_CLOSE_TIME)
         log.info("Monitoring %d mapped Schwab account(s): %s", len(mapped_accounts),
                  ", ".join(sorted(mapped_accounts)))
+        # In-memory daily guard: after a successful promotion (including an
+        # empty one), do not repeat the operation on every idle polling tick.
+        # If promotion raises, the date remains unmarked and the next tick retries.
+        last_promotion_date = None
         while True:
             now = datetime.now(local_tz)
             today = now.date()
@@ -267,10 +290,11 @@ def main():
                                       account_number)
                 time.sleep(config.POLL_INTERVAL_SECONDS)
             elif now.weekday() < 5 and current_time >= close:
-                if not config.DRY_RUN:
+                if not config.DRY_RUN and last_promotion_date != today:
                     try:
-                        promoted = promote_pending(conn, today)
-                        log.info("End-of-day promotion: %d staged transaction(s) inserted and removed.", promoted)
+                        last_promotion_date = promote_end_of_day_once(
+                            conn, today, last_promotion_date
+                        )
                     except Exception:
                         log.exception("End-of-day promotion failed; staged rows retained for retry.")
                 time.sleep(config.IDLE_CHECK_SECONDS)
