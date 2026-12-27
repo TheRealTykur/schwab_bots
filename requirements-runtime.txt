@@ -7,5 +7,9 @@
 #     check with `pip show schwab-py` and make this line match.
 schwab-py==1.6.0
 
+# db_scribe's Postgres driver. The binary wheel avoids needing libpq-dev/gcc
+# in the slim image.
+psycopg2-binary>=2.9
+
 # Time-zone data for zoneinfo (LOCAL_TIMEZONE) on minimal images.
 tzdata

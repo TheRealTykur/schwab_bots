@@ -4,8 +4,10 @@ Container entrypoint: maps one command word to one bot and runs it.
     python -m container.entrypoint dca
     python -m container.entrypoint balance
 
-The container is one-shot: it starts, runs the bot, and exits. Scheduling is
-done by the host (systemd timer or cron), not by anything in here.
+db_scribe is a long-running daemon with its own weekday market-hours polling
+schedule. dca and balance run through persistent in-container schedulers that
+invoke each strategy once per weekday at 09:31 America/New_York. The Compose
+services are intended to remain running with `restart: unless-stopped`.
 
 Exit codes:
     0  the bot ran to completion
@@ -14,10 +16,8 @@ Exit codes:
     2  bad usage (missing or unknown command)
 """
 
-import importlib
 import importlib.util
 import logging
-import os
 import runpy
 import sys
 
@@ -25,6 +25,7 @@ import sys
 COMMANDS = {
     "dca": "bots.dca.bot",
     "balance": "bots.balance.bot",
+    "db_scribe": "bots.db_scribe.bot",
 }
 
 EXPIRED_TOKEN_HINT = (
@@ -38,19 +39,13 @@ CONFIG_MISSING_HINT = (
     "at /app/bots/{command}/config.py."
 )
 
-LOG_DIR_HINT = (
-    "Cannot write the {command} bot's log file {path}. In the container the log "
-    "belongs in the mounted /data/logs folder (the image sets SCHWAB_LOG_DIR for "
-    "this). If your bots/{command}/config.py is older than config.py.example it "
-    "lacks that support: update its LOG_PATH line to match the template. Also check "
-    "that data/logs exists and is writable by the user the container runs as."
-)
-
 log = logging.getLogger("container.entrypoint")
 
 
 def usage():
-    return "usage: python -m container.entrypoint {" + "|".join(COMMANDS) + "}"
+    return "usage: python -m container.entrypoint {" + "|".join(
+        (*COMMANDS, "dca_scheduler", "balance_scheduler")
+    ) + "}"
 
 
 def hint_for(exc):
@@ -64,11 +59,21 @@ def hint_for(exc):
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
 
-    if len(argv) != 1 or argv[0] not in COMMANDS:
+    scheduler_commands = {"dca_scheduler": "dca", "balance_scheduler": "balance"}
+    if len(argv) != 1 or (argv[0] not in COMMANDS and argv[0] not in scheduler_commands):
         print(usage(), file=sys.stderr)
         return 2
 
     command = argv[0]
+
+    if command in scheduler_commands:
+        try:
+            from container.scheduler import run_forever
+            run_forever(scheduler_commands[command])
+        except Exception as exc:
+            log.exception("%s scheduler failed: %s", command, exc)
+            return 1
+        return 0
 
     # The real config is never baked into the image; it must be mounted. A
     # missing bind-mount source would otherwise surface as a confusing
@@ -79,15 +84,7 @@ def main(argv=None):
         return 1
 
     try:
-        # The bot opens its log file the moment it is imported, so an unwritable
-        # LOG_PATH (typically a config.py from before SCHWAB_LOG_DIR existed) would
-        # surface as a raw PermissionError inside the read-only image. Check first.
-        config = importlib.import_module(f"bots.{command}.config")
-        log_path = getattr(config, "LOG_PATH", None)
-        if log_path and not os.access(os.path.dirname(os.path.abspath(log_path)), os.W_OK):
-            log.error(LOG_DIR_HINT.format(command=command, path=log_path))
-            return 1
-
+        # Application logs go to stdout/stderr and are collected by Docker.
         runpy.run_module(COMMANDS[command], run_name="__main__")
     except Exception as exc:  # SystemExit is deliberately not caught: the bots'
         # own sys.exit(...) codes pass straight through.

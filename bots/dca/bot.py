@@ -7,7 +7,7 @@ no dollar-amount math, no price-based sizing. It assumes it's only invoked
 once per day (i.e. your cron job / scheduled task isn't set to fire more
 than once) -- there's no internal guard against running it twice in a day.
 
-Everything is logged to bot_log.txt.
+Logs are written to stdout and collected by Docker.
 
 IMPORTANT: This places real trades against your live Schwab account unless
 DRY_RUN = True in config.py. Test thoroughly in dry-run mode first.
@@ -19,13 +19,10 @@ from bots.dca import config
 
 # --- logging -----------------------------------------------------------------
 logging.basicConfig(
-    filename=config.LOG_PATH,
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
+    handlers=[logging.StreamHandler(sys.stdout)],
 )
-console = logging.StreamHandler(sys.stdout)
-console.setLevel(logging.INFO)
-logging.getLogger().addHandler(console)
 log = logging.getLogger("dca_bot")
 
 from datetime import datetime

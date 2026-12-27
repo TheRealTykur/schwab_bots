@@ -18,7 +18,7 @@ This bot never sells. If no ticker is underweight, or there isn't enough
 cash to buy even one share of the cheapest underweight ticker, it logs
 that and exits without placing an order.
 
-Everything is logged to rebalance_log.txt.
+Logs are written to stdout and collected by Docker.
 
 IMPORTANT: This places real trades against your live Schwab account unless
 DRY_RUN = True in config.py. Test thoroughly in dry-run mode first.
@@ -44,13 +44,10 @@ except ImportError:
 # --- logging -----------------------------------------------------------------
 
 logging.basicConfig(
-    filename=config.LOG_PATH,
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
+    handlers=[logging.StreamHandler(sys.stdout)],
 )
-console = logging.StreamHandler(sys.stdout)
-console.setLevel(logging.INFO)
-logging.getLogger().addHandler(console)
 log = logging.getLogger("rebalance_bot")
 
 
