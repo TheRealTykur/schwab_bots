@@ -287,8 +287,5 @@ python3 -m pytest
 # Work in Progress
 The following items were identified during the code review and still need to be addressed.
 
-- [x] **Add Database Support**
-  - db-scribe stages Schwab BUY activities in PostgreSQL and promotes them to the main transactions table after market close.
-
-- [ ] **Add Debug Scripts**
-  - Add more debug scripts for ease of use.
+- [ ] **[TEMPLATE HOLD]**
+  - <TEXT DESCRIPTION>
