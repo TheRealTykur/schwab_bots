@@ -7,11 +7,13 @@ PostgreSQL using the account/activity ID pair as an idempotency key.
 
 At/after 16:00 ET, staged rows are copied into ``transactions``. The same
 PostgreSQL transaction records the activity ID in a permanent deduplication
-ledger and deletes the staged rows. A failure rolls back all three operations.
+ledger and deletes the staged rows. DB Scribe then synchronizes each mapped
+account cash balance from Schwab into ``accounts.cash_balance``.
 """
 import logging
 import sys
 import time
+from decimal import Decimal, InvalidOperation
 from datetime import datetime, time as dt_time
 from zoneinfo import ZoneInfo
 
@@ -185,6 +187,71 @@ def promote_pending(conn, through_date):
         raise
 
 
+def sync_cash_balances(client, mapped_accounts, conn):
+    """Synchronize cash balances for every mapped Schwab account.
+
+    Fetch and validate every Schwab response before writing anything. Missing,
+    malformed, or non-finite cash values are errors, never implicit zeroes.
+    Database updates are committed together so a failed account cannot leave a
+    partially refreshed set of brokerage balances.
+
+    ``mapped_accounts`` maps Schwab account number to ``(account_hash, db_id)``.
+    """
+    updates = []
+    for account_number, (account_hash, db_account_id) in mapped_accounts.items():
+        response = client.get_account(account_hash)
+        response.raise_for_status()
+        payload = response.json()
+        try:
+            balances = payload["securitiesAccount"]["currentBalances"]
+            raw_cash = balances["cashBalance"]
+        except (KeyError, TypeError) as exc:
+            raise ValueError(
+                f"Schwab response for account {account_number} is missing currentBalances.cashBalance"
+            ) from exc
+
+        try:
+            cash_balance = Decimal(str(raw_cash))
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise ValueError(
+                f"Schwab returned an invalid cash balance for account {account_number}: {raw_cash!r}"
+            ) from exc
+        if not cash_balance.is_finite():
+            raise ValueError(
+                f"Schwab returned a non-finite cash balance for account {account_number}: {raw_cash!r}"
+            )
+        updates.append((cash_balance, db_account_id, str(account_number)))
+
+    if not updates:
+        log.info("Cash synchronization skipped: no mapped Schwab accounts.")
+        return 0
+
+    try:
+        with conn:
+            with conn.cursor() as cur:
+                for cash_balance, db_account_id, account_number in updates:
+                    cur.execute(
+                        "UPDATE accounts SET cash_balance = %s WHERE id = %s",
+                        (cash_balance, db_account_id),
+                    )
+                    if cur.rowcount != 1:
+                        raise RuntimeError(
+                            f"Expected one PostgreSQL account row for Schwab account {account_number} "
+                            f"(accounts.id={db_account_id}); updated {cur.rowcount}."
+                        )
+                    log.info(
+                        "Synchronized cash balance for Schwab account %s: $%s.",
+                        account_number,
+                        format(cash_balance, ",.2f"),
+                    )
+    except Exception:
+        conn.rollback()
+        raise
+
+    log.info("Cash synchronization complete: %d mapped account(s) updated.", len(updates))
+    return len(updates)
+
+
 def poll_account_once(client, account_number, account_hash, db_account_id, conn, local_tz):
     transactions = get_todays_trade_transactions(client, account_hash, local_tz)
     log.info("Poll account %s: found %d trade transaction(s) today so far.",
@@ -221,12 +288,11 @@ def _parse_clock(value):
     return dt_time(int(hour), int(minute))
 
 
-def promote_end_of_day_once(conn, today, last_promotion_date):
-    """Promote staged trades once per local trading date.
+def promote_end_of_day_once(conn, today, last_promotion_date, client=None, mapped_accounts=None):
+    """Promote staged trades and synchronize cash once per local trading date.
 
-    A failed promotion raises and leaves the date unmarked so the main loop
-    retries on its next check. A successful empty promotion still marks the
-    date complete, but stays quiet to avoid repetitive zero-row log messages.
+    Any failure leaves the date unmarked so the main loop retries. Trade
+    promotion is idempotent, so a cash-sync retry cannot duplicate trades.
     """
     if last_promotion_date == today:
         return last_promotion_date
@@ -237,6 +303,8 @@ def promote_end_of_day_once(conn, today, last_promotion_date):
             "End-of-day promotion: %d staged transaction(s) inserted and removed.",
             promoted,
         )
+    if client is not None and mapped_accounts is not None:
+        sync_cash_balances(client, mapped_accounts, conn)
     return today
 
 
@@ -293,10 +361,13 @@ def main():
                 if not config.DRY_RUN and last_promotion_date != today:
                     try:
                         last_promotion_date = promote_end_of_day_once(
-                            conn, today, last_promotion_date
+                            conn, today, last_promotion_date, client, mapped_accounts
                         )
                     except Exception:
-                        log.exception("End-of-day promotion failed; staged rows retained for retry.")
+                        log.exception(
+                            "End-of-day DB Scribe routine failed; staged rows and cash balances "
+                            "will be retried on the next idle check."
+                        )
                 time.sleep(config.IDLE_CHECK_SECONDS)
             else:
                 time.sleep(config.IDLE_CHECK_SECONDS)

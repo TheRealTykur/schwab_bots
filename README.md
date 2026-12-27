@@ -278,6 +278,15 @@ execution records and a configurable short catch-up window. No cron jobs or host
 systemd timers are required. See [`deploy/README.md`](deploy/README.md) for
 configuration, the PostgreSQL migration, and operating instructions.
 
+At the end of each weekday trading session, DB Scribe promotes staged BUY
+activities into `transactions` and then synchronizes `accounts.cash_balance`
+for every Schwab account mapped through `accounts.schwab_account_number`.
+Cash values are read from Schwab's `securitiesAccount.currentBalances.cashBalance`.
+If any Schwab response is unsuccessful or lacks a valid cash value, the cash
+updates are not written and the end-of-day routine retries on its next check.
+The existing `DRY_RUN = True` setting continues to prevent all DB Scribe writes,
+including end-of-day cash synchronization.
+
 Running Unit Tests:
 ```bash
 python3 -m pytest
