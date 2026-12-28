@@ -172,7 +172,7 @@ def test_runtime_stage_copies_an_explicit_list_not_the_whole_context():
 
 
 def test_compose_uses_docker_logs_with_rotation_and_no_host_log_mount():
-    compose = (ROOT / "docker-compose.yml").read_text()
+    compose = (ROOT / "docker-compose.yaml").read_text()
 
     assert "./data/logs:/data/logs" not in compose
     assert compose.count("driver: json-file") == 3
