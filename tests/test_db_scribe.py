@@ -1,10 +1,32 @@
 from datetime import date
+from decimal import Decimal
 from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 from bots.db_scribe import bot, config
 
 NY = __import__('zoneinfo').ZoneInfo('America/New_York')
+
+
+def test_get_todays_trade_transactions_passes_utc_converted_boundaries():
+    client = Mock()
+    client.get_transactions.return_value.json.return_value = []
+    client.Transactions.TransactionType.TRADE = 'TRADE'
+
+    bot.get_todays_trade_transactions(client, 'hash-a', NY)
+
+    kwargs = client.get_transactions.call_args.kwargs
+    start = kwargs['start_date']
+    end = kwargs['end_date']
+    assert start.utcoffset().total_seconds() == 0
+    assert end.utcoffset().total_seconds() == 0
+    assert start.tzinfo is not None
+    assert end.tzinfo is not None
+    # Midnight in New York must be 05:00 UTC in winter and 04:00 UTC in summer.
+    assert start.hour in (4, 5)
+    assert start.minute == start.second == 0
+    assert end >= start
+    assert kwargs['transaction_types'] == 'TRADE'
 
 
 def buy(activity_id=123, cost=-50, account_number='47880358'):
@@ -170,3 +192,86 @@ def test_failed_end_of_day_promotion_does_not_mark_date_complete():
             bot.promote_end_of_day_once(conn, today, None)
 
     promote.assert_called_once_with(conn, today)
+
+
+def test_sync_cash_balances_updates_each_mapped_database_account():
+    client = Mock()
+    client.get_account.side_effect = [
+        Mock(**{"json.return_value": {"securitiesAccount": {"currentBalances": {"cashBalance": 125.50}}}}),
+        Mock(**{"json.return_value": {"securitiesAccount": {"currentBalances": {"cashBalance": "987.65"}}}}),
+    ]
+    conn = MagicMock()
+    cursor = conn.cursor.return_value.__enter__.return_value
+    cursor.rowcount = 1
+
+    updated = bot.sync_cash_balances(
+        client,
+        {"47880358": ("hash-a", 4), "74179538": ("hash-b", 9)},
+        conn,
+    )
+
+    assert updated == 2
+    assert client.get_account.call_args_list[0].args == ("hash-a",)
+    assert client.get_account.call_args_list[1].args == ("hash-b",)
+    assert cursor.execute.call_args_list[0].args == (
+        "UPDATE accounts SET cash_balance = %s WHERE id = %s",
+        (Decimal("125.5"), 4),
+    )
+    assert cursor.execute.call_args_list[1].args[1] == (Decimal("987.65"), 9)
+    conn.__enter__.assert_called_once()
+
+
+def test_sync_cash_balances_does_not_write_when_schwab_response_lacks_cash():
+    client = Mock()
+    client.get_account.return_value.json.return_value = {
+        "securitiesAccount": {"currentBalances": {}}
+    }
+    conn = MagicMock()
+
+    with pytest.raises(ValueError, match="missing currentBalances.cashBalance"):
+        bot.sync_cash_balances(client, {"47880358": ("hash-a", 4)}, conn)
+
+    conn.cursor.assert_not_called()
+    conn.commit.assert_not_called()
+
+
+def test_sync_cash_balances_rejects_non_finite_values():
+    client = Mock()
+    client.get_account.return_value.json.return_value = {
+        "securitiesAccount": {"currentBalances": {"cashBalance": "NaN"}}
+    }
+    conn = MagicMock()
+
+    with pytest.raises(ValueError, match="non-finite cash balance"):
+        bot.sync_cash_balances(client, {"47880358": ("hash-a", 4)}, conn)
+
+    conn.cursor.assert_not_called()
+
+
+def test_sync_cash_balances_rolls_back_if_database_account_is_not_updated():
+    client = Mock()
+    client.get_account.return_value.json.return_value = {
+        "securitiesAccount": {"currentBalances": {"cashBalance": 25.0}}
+    }
+    conn = MagicMock()
+    cursor = conn.cursor.return_value.__enter__.return_value
+    cursor.rowcount = 0
+
+    with pytest.raises(RuntimeError, match="updated 0"):
+        bot.sync_cash_balances(client, {"47880358": ("hash-a", 4)}, conn)
+
+    conn.rollback.assert_called_once()
+
+
+def test_end_of_day_routine_promotes_then_synchronizes_cash():
+    conn = MagicMock()
+    client = Mock()
+    mapped = {"47880358": ("hash-a", 4)}
+    today = date(2026, 12, 24)
+    with patch.object(bot, "promote_pending", return_value=1) as promote, \
+         patch.object(bot, "sync_cash_balances", return_value=1) as sync:
+        completed = bot.promote_end_of_day_once(conn, today, None, client, mapped)
+
+    assert completed == today
+    promote.assert_called_once_with(conn, today)
+    sync.assert_called_once_with(client, mapped, conn)
