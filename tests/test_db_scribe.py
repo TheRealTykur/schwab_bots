@@ -8,6 +8,27 @@ from bots.db_scribe import bot, config
 NY = __import__('zoneinfo').ZoneInfo('America/New_York')
 
 
+def test_get_todays_trade_transactions_passes_utc_converted_boundaries():
+    client = Mock()
+    client.get_transactions.return_value.json.return_value = []
+    client.Transactions.TransactionType.TRADE = 'TRADE'
+
+    bot.get_todays_trade_transactions(client, 'hash-a', NY)
+
+    kwargs = client.get_transactions.call_args.kwargs
+    start = kwargs['start_date']
+    end = kwargs['end_date']
+    assert start.utcoffset().total_seconds() == 0
+    assert end.utcoffset().total_seconds() == 0
+    assert start.tzinfo is not None
+    assert end.tzinfo is not None
+    # Midnight in New York must be 05:00 UTC in winter and 04:00 UTC in summer.
+    assert start.hour in (4, 5)
+    assert start.minute == start.second == 0
+    assert end >= start
+    assert kwargs['transaction_types'] == 'TRADE'
+
+
 def buy(activity_id=123, cost=-50, account_number='47880358'):
     return {
         "activityId": activity_id,
