@@ -14,7 +14,7 @@ import logging
 import sys
 import time
 from decimal import Decimal, InvalidOperation
-from datetime import datetime, time as dt_time, timedelta, timezone
+from datetime import datetime, time as dt_time, timezone
 from zoneinfo import ZoneInfo
 
 from bots.db_scribe import config
@@ -150,6 +150,55 @@ def stage_buy(conn, account_id, details):
         return cur.fetchone() is not None
 
 
+def cleanup_processed_activities(conn, retention_days=7):
+    """Remove old deduplication IDs while preserving anything still staged.
+
+    The timestamp column is added lazily for existing installations. Existing
+    ledger rows receive the migration timestamp, so they get a full retention
+    window before becoming eligible for deletion.
+    """
+    if retention_days < 1:
+        raise ValueError("retention_days must be at least 1")
+
+    try:
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    ALTER TABLE processed_schwab_activities
+                    ADD COLUMN IF NOT EXISTS processed_at TIMESTAMPTZ
+                    NOT NULL DEFAULT CURRENT_TIMESTAMP
+                """)
+                cur.execute("""
+                    DELETE FROM processed_schwab_activities AS processed
+                    WHERE processed.processed_at <
+                          CURRENT_TIMESTAMP - (%s * INTERVAL '1 day')
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM daily_storage_transactions AS staged
+                          WHERE staged.account_id = processed.account_id
+                            AND staged.broker_activity_id = processed.broker_activity_id
+                      )
+                """, (retention_days,))
+                deleted = cur.rowcount
+        if deleted:
+            log.info(
+                "Processed Schwab activity cleanup: removed %d record(s) older than %d days.",
+                deleted, retention_days,
+            )
+        return deleted
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def weekly_cleanup_once(conn, today, last_cleanup_date, retention_days=7):
+    """Run ledger cleanup once on Saturday; failures remain eligible to retry."""
+    if today.weekday() != 5 or last_cleanup_date == today:
+        return last_cleanup_date
+    cleanup_processed_activities(conn, retention_days=retention_days)
+    return today
+
+
 def promote_pending(conn, through_date):
     """Atomically insert, ledger, and delete every pending staged transaction."""
     try:
@@ -191,24 +240,6 @@ def promote_pending(conn, through_date):
     except Exception:
         conn.rollback()
         raise
-
-
-def cleanup_processed_activities(conn, cutoff):
-    """Delete old deduplication IDs, preserving any still-staged activity."""
-    with conn:
-        with conn.cursor() as cur:
-            cur.execute("""
-                DELETE FROM processed_schwab_activities AS processed
-                WHERE processed.processed_at < %s
-                  AND NOT EXISTS (
-                      SELECT 1
-                      FROM daily_storage_transactions AS staged
-                      WHERE staged.account_id = processed.account_id
-                        AND staged.broker_activity_id = processed.broker_activity_id
-                  )
-            """, (cutoff,))
-            deleted = cur.rowcount
-    return deleted
 
 
 def sync_cash_balances(client, mapped_accounts, conn):
@@ -368,33 +399,20 @@ def main():
         # If promotion raises, the date remains unmarked and the next tick retries.
         last_promotion_date = None
         last_cleanup_date = None
-        last_cleanup_attempt_at = None
         while True:
             now = datetime.now(local_tz)
             today = now.date()
-            current_time = now.time().replace(tzinfo=None)
-            # Run the retention cleanup on Saturday. A failed attempt is
-            # retried at most hourly; successful cleanup is guarded for the
-            # rest of the local calendar day.
-            if (now.weekday() == 5 and not config.DRY_RUN
-                    and last_cleanup_date != today
-                    and (last_cleanup_attempt_at is None
-                         or now - last_cleanup_attempt_at >= timedelta(hours=1))):
-                last_cleanup_attempt_at = now
+            # DRY_RUN is a no-write safety mode, so it also suppresses weekly
+            # database maintenance. A failed cleanup is retried next idle tick.
+            if not config.DRY_RUN and today.weekday() == 5 and last_cleanup_date != today:
                 try:
-                    cutoff = now - timedelta(days=7)
-                    deleted = cleanup_processed_activities(conn, cutoff)
-                    if deleted:
-                        log.info(
-                            "Weekly processed-activity cleanup: %d record(s) older than 7 days removed.",
-                            deleted,
-                        )
-                    last_cleanup_date = today
-                except Exception:
-                    conn.rollback()
-                    log.exception(
-                        "Weekly processed-activity cleanup failed; it will be retried later."
+                    last_cleanup_date = weekly_cleanup_once(
+                        conn, today, last_cleanup_date,
+                        retention_days=getattr(config, "PROCESSED_ACTIVITY_RETENTION_DAYS", 7),
                     )
+                except Exception:
+                    log.exception("Weekly processed-activity cleanup failed; it will retry.")
+            current_time = now.time().replace(tzinfo=None)
             if now.weekday() < 5 and start <= current_time < close:
                 for account_number, (account_hash, db_account_id) in mapped_accounts.items():
                     try:

@@ -259,6 +259,19 @@ The allocations should total:
 
 The rebalance bot is currently **buy-only**. It does not sell positions to bring them back to target.
 
+The current automated order path submits whole-share equity orders for SCHD
+and SCHG. SWPPX is a mutual fund and requires a dollar-based mutual-fund order;
+it remains included in account valuation and target-allocation calculations,
+but is deliberately excluded from automated orders until a supported Schwab
+API mutual-fund order workflow is verified. The bot will not send SWPPX as a
+share-quantity equity order.
+
+For order failures, confirmed HTTP 4xx rejections are logged with Schwab's
+response body and the bot continues to the next ticker. HTTP 5xx responses and
+transport errors are treated as uncertain submissions: the bot stops further
+orders, logs the response details, and marks the overall scheduled run failed.
+It does not automatically retry any order.
+
 Keep:
 
 ```python

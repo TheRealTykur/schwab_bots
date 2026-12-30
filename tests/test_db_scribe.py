@@ -149,6 +149,51 @@ def test_promote_pending_inserts_ledger_then_deletes_staging_rows_atomically():
     assert not any('promoted_at' in sql for sql in sql_calls)
 
 
+def test_cleanup_processed_activities_migrates_timestamp_and_protects_staged_rows():
+    conn = MagicMock()
+    cursor = conn.cursor.return_value.__enter__.return_value
+    cursor.rowcount = 3
+
+    assert bot.cleanup_processed_activities(conn, retention_days=7) == 3
+
+    calls = cursor.execute.call_args_list
+    assert "ADD COLUMN IF NOT EXISTS processed_at TIMESTAMPTZ" in calls[0].args[0]
+    delete_sql = calls[1].args[0]
+    assert "DELETE FROM processed_schwab_activities" in delete_sql
+    assert "CURRENT_TIMESTAMP - (%s * INTERVAL '1 day')" in delete_sql
+    assert "NOT EXISTS" in delete_sql
+    assert "daily_storage_transactions" in delete_sql
+    assert calls[1].args[1] == (7,)
+    assert conn.__enter__.called
+
+
+def test_cleanup_processed_activities_rejects_invalid_retention():
+    with pytest.raises(ValueError, match="at least 1"):
+        bot.cleanup_processed_activities(MagicMock(), retention_days=0)
+
+
+def test_weekly_cleanup_runs_once_on_saturday():
+    conn = MagicMock()
+    saturday = date(2026, 12, 26)
+    with patch.object(bot, "cleanup_processed_activities", return_value=2) as cleanup:
+        completed = bot.weekly_cleanup_once(conn, saturday, None, retention_days=7)
+        completed_again = bot.weekly_cleanup_once(conn, saturday, completed, retention_days=7)
+        not_saturday = bot.weekly_cleanup_once(conn, date(2026, 12, 27), completed)
+
+    assert completed == saturday
+    assert completed_again == saturday
+    assert not_saturday == saturday
+    cleanup.assert_called_once_with(conn, retention_days=7)
+
+
+def test_failed_weekly_cleanup_remains_eligible_for_retry():
+    saturday = date(2026, 12, 26)
+    with patch.object(bot, "cleanup_processed_activities", side_effect=RuntimeError("db unavailable")) as cleanup:
+        with pytest.raises(RuntimeError, match="db unavailable"):
+            bot.weekly_cleanup_once(MagicMock(), saturday, None)
+    cleanup.assert_called_once()
+
+
 def test_clock_parser_supports_minutes():
     assert bot._parse_clock('09:00').hour == 9
     assert bot._parse_clock('09:00').minute == 0
@@ -275,31 +320,3 @@ def test_end_of_day_routine_promotes_then_synchronizes_cash():
     assert completed == today
     promote.assert_called_once_with(conn, today)
     sync.assert_called_once_with(client, mapped, conn)
-
-
-def test_cleanup_processed_activities_deletes_only_old_unstaged_ids():
-    conn = MagicMock()
-    cursor = conn.cursor.return_value.__enter__.return_value
-    cursor.rowcount = 3
-    cutoff = __import__('datetime').datetime(2026, 12, 21, 0, 0, tzinfo=NY)
-
-    deleted = bot.cleanup_processed_activities(conn, cutoff)
-
-    assert deleted == 3
-    sql, params = cursor.execute.call_args.args
-    assert 'DELETE FROM processed_schwab_activities AS processed' in sql
-    assert 'processed.processed_at < %s' in sql
-    assert 'NOT EXISTS' in sql
-    assert 'daily_storage_transactions AS staged' in sql
-    assert 'staged.account_id = processed.account_id' in sql
-    assert 'staged.broker_activity_id = processed.broker_activity_id' in sql
-    assert params == (cutoff,)
-    conn.__enter__.assert_called_once()
-
-
-def test_cleanup_processed_activities_returns_zero_when_nothing_is_deleted():
-    conn = MagicMock()
-    conn.cursor.return_value.__enter__.return_value.rowcount = 0
-    cutoff = __import__('datetime').datetime(2026, 12, 21, 0, 0, tzinfo=NY)
-
-    assert bot.cleanup_processed_activities(conn, cutoff) == 0

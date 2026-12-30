@@ -39,3 +39,8 @@ POLL_START_TIME = "09:00"
 MARKET_CLOSE_TIME = "16:00"
 POLL_INTERVAL_SECONDS = 900  # 15 minutes
 IDLE_CHECK_SECONDS = 30
+
+# --- Processed activity ledger retention --------------------------------------
+# On Saturdays, remove processed Schwab activity IDs older than this many days.
+# The cleanup is disabled while DRY_RUN=True.
+PROCESSED_ACTIVITY_RETENTION_DAYS = 7

@@ -14,6 +14,10 @@ never be committed by accident. Nothing here talks to the network.
 # --- Strategy settings -------------------------------------------------------
 # Target allocation as a fraction of TOTAL account value (cash + all three
 # positions). These should sum to 1.0.
+# SWPPX is retained in the target/valuation calculations, but the current bot
+# order integration does not submit dollar-based mutual-fund orders. It is
+# therefore excluded from automated buys until a supported order workflow is
+# verified. SCHD and SCHG continue to use whole-share equity orders.
 TARGETS = {
     "SCHD": 0.15,
     "SCHG": 0.55,
