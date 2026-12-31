@@ -5,7 +5,7 @@ three separate, persistent containers:
 
 | Service | Schedule | Behavior |
 |---|---|---|
-| `db-scribe` | Weekdays, 09:00-16:00 ET | Polls Schwab every 15 minutes, stages BUYs in PostgreSQL, promotes pending rows at/after 16:00 |
+| `db-scribe` | Persistent daemon | Polls Schwab activity every 15 minutes during market hours, refreshes current prices every 15 minutes, captures daily closes/NAVs after 16:15 ET, and promotes pending BUYs at/after 16:00 |
 | `dca` | Weekdays at 09:31 ET | Runs the DCA strategy once per day |
 | `balance` | Weekdays at 09:31 ET | Runs the allocation/rebalance strategy once per day |
 
@@ -77,6 +77,28 @@ To update after changing code:
 ```sh
 docker compose up -d --build
 ```
+
+
+
+## Schwab market-price collection
+
+Db-scribe also owns market-price collection for the finance application. It uses
+the same authenticated Schwab client and the same PostgreSQL connection as its
+trade monitor. It discovers symbols from `transactions`, creates missing rows
+in `market_prices`, refreshes current quote prices every 15 minutes during
+regular market hours, and stores each new daily close after 16:15 ET.
+
+Equity and ETF daily closes come from Schwab's daily price-history candles.
+Mutual funds do not have historical candles in Schwab's price-history endpoint;
+for those symbols db-scribe uses the dated NAV returned by Schwab quotes when
+available. If Schwab does not return a dated NAV, the previous close is retained
+and a warning is logged. Market-price collection is independent of
+`bots/db_scribe/config.py`'s `DRY_RUN` setting because it is market-data
+collection, not a trading or transaction write.
+
+The finance app continues reading the same `market_prices` table. Its old
+`market-updater` Compose service and `yfinance` dependency have been removed.
+Do not run the old finance updater alongside db-scribe.
 
 ## Schwab account mapping
 

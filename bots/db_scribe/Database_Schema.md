@@ -192,15 +192,7 @@ Stores the latest retrieved market price for each investment ticker.
                                          NOW()             was first added.
   --------------------------------------------------------------------------
 
-Notes: - Each ticker has one record. - Multiple transactions can use the
-same ticker. - Symbols must be uppercase. - Prices are retrieved through
-Yahoo Finance using `yfinance`. - During regular US market hours, the updater
-refreshes `current_price` from the latest available 15-minute candle every
-15 minutes. - After the close, it stores the latest completed daily candle
-separately in `closing_price` and `closing_price_date`, once per trading date.
-- A price of zero may be used as an initial placeholder until the first
-successful retrieval. - `price_updated_at` and
-`closing_price_updated_at` record retrieval times, not exact quote times.
+Notes: - Each ticker has one record. - Multiple transactions can use the same ticker. - Symbols must be uppercase. - Prices are retrieved through the Schwab API by db-scribe. - During regular US market hours, db-scribe refreshes `current_price` from Schwab quotes every 15 minutes. - After the close, it stores the latest completed daily candle separately in `closing_price` and `closing_price_date`, once per trading date. - For mutual funds, db-scribe uses a dated Schwab NAV quote because Schwab price history does not provide mutual-fund candles. - A price of zero may be used as an initial placeholder until the first successful retrieval. - `price_updated_at` and `closing_price_updated_at` record retrieval times, not exact quote times.
 
 ## 2.4 `bank_accounts`
 

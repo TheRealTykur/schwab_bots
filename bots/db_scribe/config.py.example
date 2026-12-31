@@ -32,7 +32,7 @@ DB_PASSWORD = os.environ.get("DB_PASSWORD", "CHANGE-ME")
 # this at a real database.
 DRY_RUN = True
 
-# --- Polling schedule ----------------------------------------------------------
+# --- Polling schedule ----------------------------------------------------------\n# The same 15-minute interval is used for intraday Schwab market-price refreshes.
 # Local time (LOCAL_TIMEZONE, set in config/master.py) during which polling is
 # active. Polling runs on weekdays in [POLL_START_TIME, MARKET_CLOSE_TIME).
 POLL_START_TIME = "09:00"

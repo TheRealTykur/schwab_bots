@@ -1,9 +1,11 @@
-"""Long-running Schwab trade collector.
+"""Long-running Schwab activity and market-data collector.
 
 On weekdays from 09:00 through 15:59 America/New_York, poll every linked
-Schwab account that is explicitly mapped to an ``accounts`` row by
-``accounts.schwab_account_number``. Valid opening BUY trades are staged in
-PostgreSQL using the account/activity ID pair as an idempotency key.
+Schwab account explicitly mapped through ``accounts.schwab_account_number``.
+Valid opening BUY trades are staged in PostgreSQL using the account/activity
+ID pair as an idempotency key. During regular market hours, current Schwab
+quotes are also written to ``market_prices`` every 15 minutes. After 16:15 ET,
+daily equity/ETF closes and dated mutual-fund NAVs are captured.
 
 At/after 16:00 ET, staged rows are copied into ``transactions``. The same
 PostgreSQL transaction records the activity ID in a permanent deduplication
@@ -28,6 +30,7 @@ logging.basicConfig(
 log = logging.getLogger("db_scribe_bot")
 
 from support import accounts as AccountSupport
+from bots.db_scribe import market_prices
 try:
     import psycopg2
 except ImportError:
@@ -401,11 +404,43 @@ def main():
         # If promotion raises, the date remains unmarked and the next tick retries.
         last_promotion_date = None
         last_cleanup_date = None
+        last_intraday_price_attempt = None
+        last_daily_close_attempt = None
         while True:
             now = datetime.now(local_tz)
             today = now.date()
-            # DRY_RUN is a no-write safety mode, so it also suppresses weekly
-            # database maintenance. A failed cleanup is retried next idle tick.
+
+            # Market-data collection is independent of trade staging and DRY_RUN.
+            # A price-provider failure must never interrupt Schwab activity polling.
+            current_time = now.time().replace(tzinfo=None)
+            if market_prices.is_regular_market_session(now):
+                due = (
+                    last_intraday_price_attempt is None
+                    or (now - last_intraday_price_attempt).total_seconds()
+                       >= market_prices.POLL_INTERVAL_SECONDS
+                )
+                if due:
+                    last_intraday_price_attempt = now
+                    try:
+                        market_prices.refresh_market_prices(client, conn, now)
+                    except Exception:
+                        conn.rollback()
+                        log.exception("Schwab market-price refresh failed; transaction monitoring will continue.")
+            elif current_time >= market_prices.DAILY_CLOSE_AVAILABLE_TIME:
+                due = (
+                    last_daily_close_attempt is None
+                    or (now - last_daily_close_attempt).total_seconds() >= 5 * 60
+                )
+                if due:
+                    last_daily_close_attempt = now
+                    try:
+                        market_prices.refresh_market_prices(client, conn, now)
+                    except Exception:
+                        conn.rollback()
+                        log.exception("Schwab daily-close refresh failed; transaction monitoring will continue.")
+
+            # DRY_RUN suppresses transaction-related writes and weekly database
+            # maintenance. Independent market-price collection remains enabled.
             if not config.DRY_RUN and today.weekday() == 5 and last_cleanup_date != today:
                 try:
                     last_cleanup_date = weekly_cleanup_once(
@@ -414,7 +449,6 @@ def main():
                     )
                 except Exception:
                     log.exception("Weekly processed-activity cleanup failed; it will retry.")
-            current_time = now.time().replace(tzinfo=None)
             if now.weekday() < 5 and start <= current_time < close:
                 for account_number, (account_hash, db_account_id) in mapped_accounts.items():
                     try:

@@ -297,8 +297,9 @@ for every Schwab account mapped through `accounts.schwab_account_number`.
 Cash values are read from Schwab's `securitiesAccount.currentBalances.cashBalance`.
 If any Schwab response is unsuccessful or lacks a valid cash value, the cash
 updates are not written and the end-of-day routine retries on its next check.
-The existing `DRY_RUN = True` setting continues to prevent all DB Scribe writes,
-including end-of-day cash synchronization.
+The existing `DRY_RUN = True` setting prevents trade staging, transaction
+promotion, and end-of-day cash synchronization. Independent Schwab market-price
+collection remains enabled because it is market-data maintenance, not a trade.
 
 Running Unit Tests:
 ```bash
