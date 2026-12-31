@@ -8,7 +8,17 @@ from bots.db_scribe import bot, config
 NY = __import__('zoneinfo').ZoneInfo('America/New_York')
 
 
-def test_get_todays_trade_transactions_passes_utc_converted_boundaries():
+def test_get_todays_trade_transactions_uses_rolling_24_hour_utc_window(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    fixed_now = datetime(2026, 12, 31, 9, 27, 0, tzinfo=NY)
+
+    class FrozenDateTime:
+        @classmethod
+        def now(cls, tz=None):
+            return fixed_now.astimezone(tz) if tz else fixed_now
+
+    monkeypatch.setattr(bot, 'datetime', FrozenDateTime)
     client = Mock()
     client.get_transactions.return_value.json.return_value = []
     client.Transactions.TransactionType.TRADE = 'TRADE'
@@ -18,14 +28,13 @@ def test_get_todays_trade_transactions_passes_utc_converted_boundaries():
     kwargs = client.get_transactions.call_args.kwargs
     start = kwargs['start_date']
     end = kwargs['end_date']
-    assert start.utcoffset().total_seconds() == 0
-    assert end.utcoffset().total_seconds() == 0
-    assert start.tzinfo is not None
-    assert end.tzinfo is not None
-    # Midnight in New York must be 05:00 UTC in winter and 04:00 UTC in summer.
-    assert start.hour in (4, 5)
-    assert start.minute == start.second == 0
-    assert end >= start
+    assert start.tzinfo is timezone.utc
+    assert end.tzinfo is timezone.utc
+    assert end == fixed_now.astimezone(timezone.utc)
+    assert start == end - timedelta(hours=24)
+    # Previous-evening activity at 20:31 ET is inside the next-morning window.
+    previous_evening_trade = datetime(2026, 12, 31, 1, 31, 23, tzinfo=timezone.utc)
+    assert start <= previous_evening_trade <= end
     assert kwargs['transaction_types'] == 'TRADE'
 
 

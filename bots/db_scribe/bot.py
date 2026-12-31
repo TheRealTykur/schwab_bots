@@ -14,7 +14,7 @@ import logging
 import sys
 import time
 from decimal import Decimal, InvalidOperation
-from datetime import datetime, time as dt_time, timezone
+from datetime import datetime, time as dt_time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from bots.db_scribe import config
@@ -69,17 +69,19 @@ def get_linked_schwab_accounts(client):
 
 def get_todays_trade_transactions(client, account_hash, local_tz):
     now_local = datetime.now(local_tz)
-    midnight = datetime.combine(now_local.date(), dt_time.min, tzinfo=local_tz)
-    # schwab-py serializes transaction dates as UTC (with a trailing Z).
-    # Convert explicitly: passing Eastern-aware datetimes directly can result
-    # in their wall-clock values being serialized as UTC, shifting the query
-    # window five hours earlier during EST (four during EDT).
-    midnight_utc = midnight.astimezone(timezone.utc)
-    now_utc = now_local.astimezone(timezone.utc)
+    # Poll a rolling 24-hour window, not midnight-to-now. This catches valid
+    # late-evening trades on the next day's poll while the processed-activity
+    # ledger prevents previously imported trades from being staged twice.
+    start_local = now_local - timedelta(hours=24)
+    # schwab-py serializes transaction dates as UTC (with a trailing Z), so
+    # pass explicitly converted UTC-aware datetimes to avoid shifting the
+    # request window by the local UTC offset.
+    start_utc = start_local.astimezone(timezone.utc)
+    end_utc = now_local.astimezone(timezone.utc)
     response = client.get_transactions(
         account_hash,
-        start_date=midnight_utc,
-        end_date=now_utc,
+        start_date=start_utc,
+        end_date=end_utc,
         transaction_types=client.Transactions.TransactionType.TRADE,
     )
     response.raise_for_status()
