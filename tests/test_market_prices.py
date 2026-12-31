@@ -105,3 +105,39 @@ def test_refresh_market_prices_creates_rows_and_updates_when_market_open():
 
     assert result == {"intraday": 1, "daily": 0}
     assert conn.commit.call_count >= 1
+
+
+def test_daily_closes_complete_requires_every_symbol_to_have_today_close():
+    conn = MagicMock()
+    cursor = conn.cursor.return_value.__enter__.return_value
+    cursor.fetchall.side_effect = [
+        [("SCHD",), ("SWPPX",)],
+        [("SCHD", date(2026, 12, 31)), ("SWPPX", date(2026, 12, 30))],
+    ]
+
+    assert not market_prices.daily_closes_complete(conn, date(2026, 12, 31))
+    assert cursor.execute.call_args_list[0].args[0] == market_prices.GET_SYMBOLS_SQL
+    assert cursor.execute.call_args_list[1].args == (
+        market_prices.GET_LAST_CLOSE_DATES_SQL, (["SCHD", "SWPPX"],)
+    )
+
+
+def test_daily_closes_complete_returns_true_when_all_symbols_are_current():
+    conn = MagicMock()
+    cursor = conn.cursor.return_value.__enter__.return_value
+    cursor.fetchall.side_effect = [
+        [("SCHD",), ("SWPPX",)],
+        [("SCHD", date(2026, 12, 31)), ("SWPPX", date(2026, 12, 31))],
+    ]
+
+    assert market_prices.daily_closes_complete(conn, date(2026, 12, 31))
+
+
+def test_daily_closes_complete_handles_no_tracked_symbols():
+    conn = MagicMock()
+    conn.cursor.return_value.__enter__.return_value.fetchall.return_value = []
+
+    assert market_prices.daily_closes_complete(conn, date(2026, 12, 31))
+    conn.cursor.return_value.__enter__.return_value.execute.assert_called_once_with(
+        market_prices.GET_SYMBOLS_SQL
+    )

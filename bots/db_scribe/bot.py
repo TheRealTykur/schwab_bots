@@ -5,7 +5,9 @@ Schwab account explicitly mapped through ``accounts.schwab_account_number``.
 Valid opening BUY trades are staged in PostgreSQL using the account/activity
 ID pair as an idempotency key. During regular market hours, current Schwab
 quotes are also written to ``market_prices`` every 15 minutes. After 16:15 ET,
-daily equity/ETF closes and dated mutual-fund NAVs are captured.
+daily equity/ETF closes and dated mutual-fund NAVs are retried every five
+minutes until every tracked symbol has a close for the current market date.
+The daily-close check then stops for that date and never runs on weekends.
 
 At/after 16:00 ET, staged rows are copied into ``transactions``. The same
 PostgreSQL transaction records the activity ID in a permanent deduplication
@@ -406,6 +408,7 @@ def main():
         last_cleanup_date = None
         last_intraday_price_attempt = None
         last_daily_close_attempt = None
+        daily_close_completed_date = None
         while True:
             now = datetime.now(local_tz)
             today = now.date()
@@ -426,7 +429,11 @@ def main():
                     except Exception:
                         conn.rollback()
                         log.exception("Schwab market-price refresh failed; transaction monitoring will continue.")
-            elif current_time >= market_prices.DAILY_CLOSE_AVAILABLE_TIME:
+            elif (
+                now.weekday() < 5
+                and current_time >= market_prices.DAILY_CLOSE_AVAILABLE_TIME
+                and daily_close_completed_date != today
+            ):
                 due = (
                     last_daily_close_attempt is None
                     or (now - last_daily_close_attempt).total_seconds() >= 5 * 60
@@ -435,6 +442,12 @@ def main():
                     last_daily_close_attempt = now
                     try:
                         market_prices.refresh_market_prices(client, conn, now)
+                        if market_prices.daily_closes_complete(conn, today):
+                            daily_close_completed_date = today
+                            log.info(
+                                "Daily market-price collection complete for %s; no further close checks today.",
+                                today,
+                            )
                     except Exception:
                         conn.rollback()
                         log.exception("Schwab daily-close refresh failed; transaction monitoring will continue.")

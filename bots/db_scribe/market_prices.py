@@ -146,6 +146,23 @@ def _latest_daily_candle(response_data):
     return max(valid, key=lambda item: item[0]) if valid else None
 
 
+def daily_closes_complete(conn, market_date, symbols=None):
+    """Return True when every tracked transaction symbol has a close for date."""
+    if symbols is None:
+        with conn.cursor() as cur:
+            cur.execute(GET_SYMBOLS_SQL)
+            symbols = [row[0] for row in cur.fetchall()]
+    if not symbols:
+        return True
+
+    with conn.cursor() as cur:
+        cur.execute(GET_LAST_CLOSE_DATES_SQL, (symbols,))
+        close_dates = dict(cur.fetchall())
+
+    return all(close_dates.get(symbol) is not None and close_dates[symbol] >= market_date
+               for symbol in symbols)
+
+
 def refresh_daily_closes(client, conn, symbols, now=None):
     """Capture the latest completed daily close/NAV once per market date.
 
